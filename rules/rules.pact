@@ -1,0 +1,188 @@
+// The rules of projects and tickets: what their events say, who may write each, the order they're
+// in, and who they sync with. A package: the tickets core links it with ntwk-sync (to which it
+// gives ntwk:sync/app) and ntwk-client (its node).
+//
+// A project and a ticket are each a state machine. Their events' bodies:
+//
+//   kind project\nname <name>\nmember <key>\n...nonce <n>\n    a project's genesis: its author is a
+//                                                          member too
+//   kind add\nkey <key>\n                                   a member adds a member
+//   kind remove\nkey <key>\n                                a member removes a member
+//
+//   kind ticket\nproject <id>\ntitle <title>\nnonce <n>\n\n<body>   a ticket's genesis, by a member
+//   kind status\nproject <id>\nstatus <status>\n            open, in-progress, done or closed: by its
+//                                                          reporter or its assignee
+//   kind assign\nproject <id>\nkey <key>\n                  who does it: by the same
+//   kind comment\nproject <id>\n\n<text>                    by any member
+//   kind link\nproject <id>\nref <ref>\n                    by any member
+//
+// Each new event's parents are its machine's heads (the events nothing yet follows), so a machine
+// is a graph and every node orders it the same way: by depth (the genesis 0, any other one more
+// than its deepest parent), then id. The last status in that order is the ticket's status, the last
+// assign its assignee, the last add or remove of a key says whether it's a member. An event waits
+// until all its parents are here (one that names none, for the genesis).
+//
+// Who may write is judged by what the writer had seen (the event's ancestors), so it comes out the
+// same everywhere, whatever order events arrive in: a status by the assignee counts, even if the
+// ticket was given to someone else at the same moment. Comments, links and tickets count if their
+// author was ever a member: a project's and a ticket's events don't follow each other, and what a
+// member said stays when they go.
+//
+// A project and its tickets sync as one scope, the project's id (which is why each of a ticket's
+// events names it): with the nodes of its members (whose node key is their author key, ntwk-me),
+// and, for a project being joined, with the key it was joined through until its genesis arrives.
+
+record project {
+    id: string,
+    name: string,
+    author: string,
+    members: list<string>,
+    tickets: u32,
+    // false while it's being joined and its genesis hasn't arrived
+    here: bool,
+}
+
+record ticket {
+    id: string,
+    // its project's id
+    project: string,
+    title: string,
+    body: string,
+    // who opened it
+    reporter: string,
+    // a key, or "" for no one
+    assignee: string,
+    // open, in-progress, done or closed
+    status: string,
+    comments: u32,
+    links: u32,
+}
+
+// what happened to a ticket after it was opened
+record change {
+    id: string,
+    author: string,
+    // status, assign, comment or link
+    kind: string,
+    // the status, the assignee's key, what was said, or what it links to
+    text: string,
+    parents: list<string>,
+    depth: u32,
+}
+
+// ntwk-sync's (../ntwk/sync/package/sync.pact)
+record stored-event {
+    id: string,
+    scopes: list<string>,
+}
+
+record fingerprint {
+    sum: string,
+    count: u64,
+}
+
+record event-file {
+    id: string,
+    file: list<u8>,
+}
+
+// ntwk-client's (../ntwk/client/client.pact)
+record event {
+    id: string,
+    author: string,
+    sm: string,
+    genesis: bool,
+    parents: list<string>,
+    body: list<u8>,
+}
+
+record stored {
+    pos: u64,
+    id: string,
+    sm: string,
+    author: string,
+    parents: list<string>,
+}
+
+record notification {
+    watch: string,
+    stored: list<stored>,
+}
+
+// what a watch notification changed
+record noted {
+    // the new events, for ntwk-sync to push
+    events: list<stored-event>,
+    // who syncs what changed (a project arrived, or its members changed): ntwk-sync should
+    // refresh, and connections with more than they should have now be closed
+    policy: bool,
+}
+
+imports {
+    theater:simple/keys {
+        key-new: func(name: string) -> result<string, string>,
+        public: func(name: string) -> result<string, string>,
+        sign: func(name: string, data: list<u8>) -> result<string, string>,
+    }
+    theater:simple/random {
+        random-u64: func() -> u64,
+    }
+    ntwk:client/node {
+        use: func(node: string) -> result<_, string>,
+        key: func(name: string) -> result<string, string>,
+        publish: func(key: string, sm: option<string>, parents: list<string>, body: list<u8>) -> result<string, string>,
+        admit: func(file: list<u8>) -> result<string, string>,
+        files: func(ids: list<string>) -> result<list<event-file>, string>,
+        events: func(ids: list<string>) -> result<list<event>, string>,
+        watch: func(watcher: string, sms: option<list<string>>, since: option<u64>) -> result<string, string>,
+        unwatch: func(watch: string) -> result<_, string>,
+    }
+    ntwk:client/events {
+        read: func(text: list<u8>) -> result<event, string>,
+        notification: func(message: list<u8>) -> option<notification>,
+    }
+}
+
+exports {
+    // once: the node, and the actor its watch tells (by message: pass those to noted). Answers my key
+    ntwk:tickets/rules.setup: func(node: string, watcher: string) -> result<string, string>,
+    ntwk:tickets/rules.me: func() -> string,
+    ntwk:tickets/rules.projects: func() -> list<project>,
+    // every ticket, of every project here
+    ntwk:tickets/rules.tickets: func() -> list<ticket>,
+    // a ticket's changes, in order
+    ntwk:tickets/rules.changes: func(ticket: string) -> result<list<change>, string>,
+
+    // Each writes an event and answers its id. Projects and tickets are named by their whole ids
+    ntwk:tickets/rules.start: func(name: string, members: list<string>) -> result<string, string>,
+    ntwk:tickets/rules.add: func(project: string, key: string) -> result<string, string>,
+    ntwk:tickets/rules.remove: func(project: string, key: string) -> result<string, string>,
+    ntwk:tickets/rules.open: func(project: string, title: string, body: string) -> result<string, string>,
+    ntwk:tickets/rules.status: func(ticket: string, status: string) -> result<string, string>,
+    ntwk:tickets/rules.assign: func(ticket: string, key: string) -> result<string, string>,
+    ntwk:tickets/rules.comment: func(ticket: string, text: string) -> result<string, string>,
+    ntwk:tickets/rules.link: func(ticket: string, ref: string) -> result<string, string>,
+
+    // join a project I'm a member of, through a member's key
+    ntwk:tickets/rules.join: func(project: string, via: string) -> result<_, string>,
+    // a watch notification arrived
+    ntwk:tickets/rules.noted: func(message: list<u8>) -> noted,
+    // Has a peer shown it holds this event? Asking makes these rules look out for that: a peer
+    // shows it by listing the event under its whole id, as the core asks it to (core/src/lib.rs)
+    ntwk:tickets/rules.held: func(id: string) -> bool,
+    // the projects synced with a peer that has this key
+    ntwk:tickets/rules.shared: func(key: string) -> list<string>,
+
+    ntwk:sync/app.key: func() -> string,
+    ntwk:sync/app.sign: func(data: list<u8>) -> result<list<u8>, string>,
+    ntwk:sync/app.nonce: func() -> string,
+    ntwk:sync/app.knows: func(key: string) -> bool,
+    ntwk:sync/app.offer: func(key: string) -> list<string>,
+    ntwk:sync/app.take-up: func(key: string, scope: string) -> bool,
+    ntwk:sync/app.ids: func(scope: string, prefix: string) -> list<string>,
+    ntwk:sync/app.fingerprints: func(scope: string, prefixes: list<string>) -> list<fingerprint>,
+    ntwk:sync/app.in-scopes: func(scopes: list<string>, ids: list<string>) -> list<string>,
+    ntwk:sync/app.scopes-of: func(text: list<u8>) -> list<string>,
+    ntwk:sync/app.get: func(ids: list<string>) -> list<event-file>,
+    ntwk:sync/app.admit: func(file: list<u8>) -> result<string, string>,
+}
