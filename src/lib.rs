@@ -1,0 +1,462 @@
+//! ntwk-tickets, from a host: run the app, and talk to its tickets core.
+//!
+//! [`App::run`] starts a Theater runtime (runtime.rs) and the root actor in it, which spawns the
+//! app's node and tickets core as its children. The commands and the tests are this host: they call
+//! the core through [`App`].
+
+pub mod names;
+pub mod runtime;
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ntwk_host::theater::actor::ActorHandle;
+use ntwk_host::theater::id::TheaterId;
+use ntwk_host::theater::pack_bridge::{Value, ValueType};
+
+/// Where tickets cores on this machine list themselves, to find each other: `$NTWK_PEERS/tickets`
+pub fn default_peers_dir() -> PathBuf {
+    ntwk_syncer::default_peers_dir().join("tickets")
+}
+
+pub const STATUSES: [&str; 4] = ["open", "in-progress", "done", "closed"];
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Project {
+    /// what it goes by here: its name, or the start of its id if another has the same name
+    pub name: String,
+    pub id: String,
+    /// who started it
+    pub author: String,
+    /// keys
+    pub members: Vec<String>,
+    pub tickets: u32,
+    /// false while it's being joined and hasn't arrived
+    pub here: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Ticket {
+    /// what it goes by here: `t-`, and the start of its id
+    pub name: String,
+    pub id: String,
+    /// what its project goes by here
+    pub project: String,
+    pub project_id: String,
+    pub title: String,
+    pub body: String,
+    /// who opened it: a key
+    pub reporter: String,
+    /// who's to do it: a key
+    pub assignee: Option<String>,
+    /// one of [`STATUSES`]
+    pub status: String,
+    pub comments: u32,
+    pub links: u32,
+}
+
+/// What happened to a ticket after it was opened
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Change {
+    pub id: String,
+    pub author: String,
+    /// status, assign, comment or link
+    pub kind: String,
+    /// the status, the assignee's key, what was said, or what it links to
+    pub text: String,
+    pub parents: Vec<String>,
+    pub depth: u32,
+}
+
+/// A core this one is connected to
+#[derive(Debug, Clone, PartialEq)]
+pub struct Peer {
+    /// empty until it has proved it
+    pub key: String,
+    /// the ids of the projects synced with it
+    pub projects: Vec<String>,
+}
+
+/// What to run
+pub struct Options {
+    /// the app's files: its node's store is `home/node`
+    pub home: PathBuf,
+    /// your keys ([`ntwk_host::default_keys`])
+    pub keys: PathBuf,
+    /// where the core syncs. On port 0 (any free one) no other core can be told where it is, so it
+    /// isn't listed: it connects to the ones that are ([`UNLISTED`])
+    pub sync: String,
+    /// where the cores on this machine list themselves (none: not listed, and finding no one)
+    pub peers_dir: Option<PathBuf>,
+}
+
+impl Options {
+    /// Your keys, listed in [`default_peers_dir`]
+    pub fn new(home: impl Into<PathBuf>, sync: String) -> Self {
+        Options { home: home.into(), keys: ntwk_host::default_keys(), sync, peers_dir: Some(default_peers_dir()) }
+    }
+}
+
+/// Where a core syncs that others needn't find: any free port, unlisted. For an app that's gone
+/// again soon, as every core keeps trying the addresses it has found
+pub const UNLISTED: &str = "127.0.0.1:0";
+
+/// How often an unlisted core looks for others
+const LOOK: Duration = Duration::from_secs(1);
+
+/// How long nothing new must arrive for [`App::caught_up`], and the longest it waits for that
+const QUIET: Duration = Duration::from_millis(500);
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// How many homes [`App::run_spare`] tries
+const SPARES: u32 = 1000;
+
+/// A home is one app's at a time: its node reads its store once, at start, and then only adds to
+/// it. None: another app has it. The lock goes with the file, however the process ends
+fn lock(home: &Path) -> Result<Option<File>, String> {
+    std::fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let path = home.join("lock");
+    let file = File::options().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The addresses listed in a peers folder
+fn listed(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries.filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok()).map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect()
+}
+
+/// Tell the root of every core listed in `dir`: it connects to the ones new to it
+async fn meet(root: &ActorHandle, dir: &Path) {
+    for address in listed(dir) {
+        let _ = runtime::call(root, "ntwk:tickets/peers.add-peer", vec![s(&address)]).await;
+    }
+}
+
+/// A task that ends with its owner
+struct Task(tokio::task::JoinHandle<()>);
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The app, running. Dropping it takes it out of the peers folder
+pub struct App {
+    runtime: runtime::Runtime,
+    root: ActorHandle,
+    key: String,
+    sync: String,
+    _discovery: ntwk_syncer::Discovery,
+    _looking: Option<Task>,
+    _lock: File,
+}
+
+impl App {
+    pub async fn run(opts: Options) -> Result<App, String> {
+        match lock(&opts.home)? {
+            Some(l) => App::run_locked(opts, l, true).await,
+            None => Err(format!("{} is in use by another ntwk-tickets", opts.home.display())),
+        }
+    }
+
+    /// Run in the first home no other app is using: `opts.home` itself if `first`, then the
+    /// folders `1`, `2`, ... in `spares`. So any number run at once, each with a node store of its
+    /// own, which it keeps for whoever is next. With `logs`, what its actors log goes to stdout
+    pub async fn run_spare(mut opts: Options, first: bool, spares: &Path, logs: bool) -> Result<App, String> {
+        if first {
+            if let Some(l) = lock(&opts.home)? {
+                return App::run_locked(opts, l, logs).await;
+            }
+        }
+        for n in 1..=SPARES {
+            let home = spares.join(n.to_string());
+            if let Some(l) = lock(&home)? {
+                opts.home = home;
+                return App::run_locked(opts, l, logs).await;
+            }
+        }
+        Err(format!("every home in {} is in use", spares.display()))
+    }
+
+    async fn run_locked(opts: Options, lock: File, logs: bool) -> Result<App, String> {
+        let home = std::fs::canonicalize({
+            std::fs::create_dir_all(&opts.home).map_err(|e| format!("{}: {e}", opts.home.display()))?;
+            &opts.home
+        })
+        .map_err(|e| e.to_string())?;
+        let listen = vec![opts.sync.clone()];
+        let runtime = runtime::start(&home, &opts.keys, listen.clone(), logs)?;
+        let root = runtime.spawn_root(&home, listen).await?;
+        runtime::call(&root, "ntwk:tickets/app.setup", vec![s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST)]).await?;
+        let unlisted = opts.sync.ends_with(":0");
+        let list_in = if unlisted { None } else { opts.peers_dir.clone() };
+        let discovery = ntwk_syncer::discover(root.clone(), "ntwk:tickets/peers", opts.sync.clone(), list_in)?;
+        let looking = match opts.peers_dir.filter(|_| unlisted) {
+            Some(dir) => {
+                // once now, so whoever is up is connected to by the time this answers
+                meet(&root, &dir).await;
+                let root = root.clone();
+                Some(Task(tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(LOOK).await;
+                        meet(&root, &dir).await;
+                    }
+                })))
+            }
+            None => None,
+        };
+        let mut app = App { runtime, root, key: String::new(), sync: opts.sync, _discovery: discovery, _looking: looking, _lock: lock };
+        app.key = text(app.call("me", vec![]).await?);
+        Ok(app)
+    }
+
+    /// The core the root is running now
+    pub async fn core(&self) -> Result<(TheaterId, ActorHandle), String> {
+        let id = text(runtime::call(&self.root, "ntwk:tickets/app.core", vec![]).await?);
+        let id = TheaterId::parse(&id).map_err(|e| e.to_string())?;
+        Ok((id, self.runtime.handle(id).await?))
+    }
+
+    async fn call(&self, f: &str, args: Vec<Value>) -> Result<Value, String> {
+        let (_, core) = self.core().await?;
+        ntwk_host::call(&core, &format!("ntwk:tickets/core.{f}"), args).await
+    }
+
+    /// My key: who I write as, and how my nodes know each other
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Where it syncs
+    pub fn listen(&self) -> &str {
+        &self.sync
+    }
+
+    /// The runtime, for a test that reaches into it
+    pub fn runtime(&self) -> &runtime::Runtime {
+        &self.runtime
+    }
+
+    pub async fn projects(&self) -> Result<Vec<Project>, String> {
+        let v = self.call("projects", vec![]).await?;
+        let mut projects: Vec<Project> = items(&v)
+            .iter()
+            .map(|p| Project {
+                name: string(field(p, "name")),
+                id: string(field(p, "id")),
+                author: string(field(p, "author")),
+                members: strings(field(p, "members")),
+                tickets: u32_of(field(p, "tickets")),
+                here: matches!(field(p, "here"), Some(Value::Bool(true))),
+            })
+            .collect();
+        names::name_projects(&mut projects);
+        Ok(projects)
+    }
+
+    /// Every ticket, of every project here
+    pub async fn tickets(&self) -> Result<Vec<Ticket>, String> {
+        let projects = self.projects().await?;
+        let v = self.call("tickets", vec![]).await?;
+        let mut tickets: Vec<Ticket> = items(&v)
+            .iter()
+            .map(|t| {
+                let project_id = string(field(t, "project"));
+                Ticket {
+                    name: String::new(),
+                    id: string(field(t, "id")),
+                    project: projects.iter().find(|p| p.id == project_id).map(|p| p.name.clone()).unwrap_or_else(|| project_id.clone()),
+                    project_id,
+                    title: string(field(t, "title")),
+                    body: string(field(t, "body")),
+                    reporter: string(field(t, "reporter")),
+                    assignee: Some(string(field(t, "assignee"))).filter(|a| !a.is_empty()),
+                    status: string(field(t, "status")),
+                    comments: u32_of(field(t, "comments")),
+                    links: u32_of(field(t, "links")),
+                }
+            })
+            .collect();
+        names::name_tickets(&mut tickets);
+        Ok(tickets)
+    }
+
+    /// A ticket's changes, in order
+    pub async fn changes(&self, ticket: &str) -> Result<Vec<Change>, String> {
+        let v = self.call("changes", vec![s(ticket)]).await?;
+        Ok(items(&v)
+            .iter()
+            .map(|c| Change {
+                id: string(field(c, "id")),
+                author: string(field(c, "author")),
+                kind: string(field(c, "kind")),
+                text: string(field(c, "text")),
+                parents: strings(field(c, "parents")),
+                depth: u32_of(field(c, "depth")),
+            })
+            .collect())
+    }
+
+    /// A ticket and its changes, as of one moment (none, if it isn't here)
+    pub async fn ticket(&self, id: &str) -> Result<Option<(Ticket, Vec<Change>)>, String> {
+        loop {
+            let Some(before) = self.tickets().await?.into_iter().find(|t| t.id == id) else { return Ok(None) };
+            let changes = self.changes(id).await?;
+            // the core answers one question at a time, and more may arrive between two
+            if self.tickets().await?.into_iter().find(|t| t.id == id).as_ref() == Some(&before) && self.changes(id).await? == changes {
+                return Ok(Some((before, changes)));
+            }
+        }
+    }
+
+    // Each of these writes an event and answers its id. Projects and tickets are named by their
+    // whole ids ([`names::find_project`] and [`names::find_ticket`] have them from shorter ones)
+
+    /// Start a project, with these members (keys) and me: its id
+    pub async fn start(&self, name: &str, members: &[String]) -> Result<String, String> {
+        self.call("start", vec![s(name), list(members)]).await.map(text)
+    }
+
+    /// Add a member to a project, by key
+    pub async fn add(&self, project: &str, key: &str) -> Result<String, String> {
+        self.call("add", vec![s(project), s(key)]).await.map(text)
+    }
+
+    pub async fn remove(&self, project: &str, key: &str) -> Result<String, String> {
+        self.call("remove", vec![s(project), s(key)]).await.map(text)
+    }
+
+    /// Open a ticket: its id
+    pub async fn open(&self, project: &str, title: &str, body: &str) -> Result<String, String> {
+        self.call("open", vec![s(project), s(title), s(body)]).await.map(text)
+    }
+
+    /// One of [`STATUSES`]
+    pub async fn set_status(&self, ticket: &str, status: &str) -> Result<String, String> {
+        self.call("status", vec![s(ticket), s(status)]).await.map(text)
+    }
+
+    /// Give a ticket to a member of its project, by key
+    pub async fn assign(&self, ticket: &str, key: &str) -> Result<String, String> {
+        self.call("assign", vec![s(ticket), s(key)]).await.map(text)
+    }
+
+    pub async fn comment(&self, ticket: &str, said: &str) -> Result<String, String> {
+        self.call("comment", vec![s(ticket), s(said)]).await.map(text)
+    }
+
+    pub async fn link(&self, ticket: &str, to: &str) -> Result<String, String> {
+        self.call("link", vec![s(ticket), s(to)]).await.map(text)
+    }
+
+    /// Join a project I was added to, through the key of a member
+    pub async fn join(&self, project: &str, via: &str) -> Result<(), String> {
+        self.call("join", vec![s(project), s(via)]).await.map(|_| ())
+    }
+
+    /// Whether another node holds this event of a project: one with this key, or any if none. It's
+    /// asked each time, and answers in its own: ask again until it's true
+    pub async fn reached(&self, project: &str, event: &str, key: Option<&str>) -> Result<bool, String> {
+        Ok(matches!(self.call("reached", vec![s(project), s(event), s(key.unwrap_or(""))]).await?, Value::Bool(true)))
+    }
+
+    /// The cores this one is connected to
+    pub async fn connected(&self) -> Result<Vec<Peer>, String> {
+        let v = runtime::call(&self.root, "ntwk:tickets/peers.connected", vec![]).await?;
+        Ok(items(&v).iter().map(|p| Peer { key: string(field(p, "key")), projects: strings(field(p, "projects")) }).collect())
+    }
+
+    pub async fn add_peer(&self, address: &str) -> Result<(), String> {
+        runtime::call(&self.root, "ntwk:tickets/peers.add-peer", vec![s(address)]).await.map(|_| ())
+    }
+
+    /// Whether this app has caught up with the others it's connected to (none, if it's connected to
+    /// none): each has shown its key, every project synced with it has arrived, and then nothing
+    /// more has for a while ([`QUIET`]). The protocol doesn't say when a project is in step, so
+    /// quiet is the best sign there is. Gives up on that after [`PATIENCE`], but not on a core that
+    /// has yet to show its key when there's no other: that may be the only one there is
+    pub async fn caught_up(&self) -> Result<Option<bool>, String> {
+        let start = tokio::time::Instant::now();
+        let (mut last, mut since) = (None, start);
+        loop {
+            let peers = self.connected().await?;
+            if peers.is_empty() {
+                return Ok(None);
+            }
+            let met: Vec<Peer> = peers.iter().filter(|p| !p.key.is_empty()).cloned().collect();
+            let projects = self.projects().await?;
+            let here = |id: &String| projects.iter().any(|p| p.here && p.id == *id);
+            let whole = met.len() == peers.len() && met.iter().all(|p| p.projects.iter().all(here));
+            let any = !met.is_empty();
+            let now = Some((met, projects, self.tickets().await?));
+            if now != last {
+                (last, since) = (now, tokio::time::Instant::now());
+            }
+            if whole && since.elapsed() >= QUIET {
+                return Ok(Some(true));
+            }
+            if any && start.elapsed() >= PATIENCE {
+                return Ok(Some(false));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    pub async fn status(&self) -> Result<String, String> {
+        runtime::call(&self.root, "ntwk:tickets/peers.status", vec![]).await.map(text)
+    }
+}
+
+fn s(x: &str) -> Value {
+    Value::String(x.to_string())
+}
+
+fn list(xs: &[String]) -> Value {
+    Value::List { elem_type: ValueType::String, items: xs.iter().map(|x| s(x)).collect() }
+}
+
+fn text(v: Value) -> String {
+    match v {
+        Value::String(x) => x,
+        other => format!("{other:?}"),
+    }
+}
+
+fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
+    match v {
+        Value::Record { fields, .. } => fields.iter().find(|(n, _)| n == name).map(|(_, v)| v),
+        _ => None,
+    }
+}
+
+fn items(v: &Value) -> &[Value] {
+    match v {
+        Value::List { items, .. } => items,
+        _ => &[],
+    }
+}
+
+fn string(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(x)) => x.clone(),
+        _ => String::new(),
+    }
+}
+
+fn strings(v: Option<&Value>) -> Vec<String> {
+    v.map(|l| items(l).iter().map(|x| string(Some(x))).collect()).unwrap_or_default()
+}
+
+fn u32_of(v: Option<&Value>) -> u32 {
+    match v {
+        Some(Value::U32(n)) => *n,
+        _ => 0,
+    }
+}

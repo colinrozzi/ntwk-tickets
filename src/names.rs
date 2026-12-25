@@ -1,0 +1,119 @@
+//! What projects and tickets go by: a ticket by the start of its id, as git's commits do, with
+//! `t-` before it; a project by its name, or the start of its id if two have the same one. Shown as
+//! short as still says which ([`name_tickets`]), and taken in any longer form too ([`find_ticket`]).
+//! It depends on what this node holds, so a name may be longer on one that holds more.
+
+use std::collections::BTreeSet;
+
+use crate::{Project, Ticket};
+
+/// The least of an id that names something, in hex characters
+pub const SHORTEST: usize = 6;
+
+/// How much of an id, of those in `all`, no other starts with: at least [`SHORTEST`]
+fn enough(id: &str, all: &BTreeSet<String>) -> usize {
+    let same = |other: &String| id.bytes().zip(other.bytes()).take_while(|(a, b)| a == b).count();
+    // the ones most like it are beside it in order
+    let before = all.range(..id.to_string()).next_back().map_or(0, same);
+    let after = all.range(id.to_string()..).find(|o| *o != id).map_or(0, same);
+    (before.max(after) + 1).clamp(SHORTEST, id.len().max(SHORTEST))
+}
+
+fn short<'a>(id: &'a str, all: &BTreeSet<String>) -> &'a str {
+    &id[..enough(id, all).min(id.len())]
+}
+
+/// Whether this could be the start of an id
+fn is_start(x: &str) -> bool {
+    x.len() >= SHORTEST && x.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn name_tickets(tickets: &mut [Ticket]) {
+    let all: BTreeSet<String> = tickets.iter().map(|t| t.id.clone()).collect();
+    for t in tickets {
+        t.name = format!("t-{}", short(&t.id, &all));
+    }
+}
+
+/// Projects come with the names they were given: the ones that share one get ids for names
+pub fn name_projects(projects: &mut [Project]) {
+    let all: BTreeSet<String> = projects.iter().map(|p| p.id.clone()).collect();
+    let given: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
+    for p in projects {
+        if p.name.is_empty() || given.iter().filter(|n| **n == p.name).count() > 1 {
+            p.name = short(&p.id, &all).to_string();
+        }
+    }
+}
+
+/// The ticket this names: `t-3f9a2c`, with or without the `t-`, and as much of its id as you like
+pub fn find_ticket<'a>(tickets: &'a [Ticket], name: &str) -> Result<&'a Ticket, String> {
+    let start = name.strip_prefix("t-").unwrap_or(name).to_ascii_lowercase();
+    if !is_start(&start) {
+        return Err(format!("{name} isn't a ticket: they go by t- and the start of their id, at least {SHORTEST} characters"));
+    }
+    one("ticket", name, tickets.iter().filter(|t| t.id.starts_with(&start)).collect(), |t| &t.name)
+}
+
+/// The project this names: its name, or the start of its id
+pub fn find_project<'a>(projects: &'a [Project], name: &str) -> Result<&'a Project, String> {
+    let start = name.to_ascii_lowercase();
+    // either: a project may be named as another's id starts
+    one("project", name, projects.iter().filter(|p| p.here && (p.name == name || (is_start(&start) && p.id.starts_with(&start)))).collect(), |p| &p.name)
+}
+
+/// The key this names, of these: whole, or its start
+pub fn find_key<'a>(keys: &'a [String], name: &str) -> Result<&'a String, String> {
+    let start = name.to_ascii_lowercase();
+    one("member", name, keys.iter().filter(|k| is_start(&start) && k.starts_with(&start)).collect(), |k| k)
+}
+
+fn one<'a, T>(what: &str, name: &str, found: Vec<&'a T>, called: impl Fn(&T) -> &String) -> Result<&'a T, String> {
+    match found.as_slice() {
+        [x] => Ok(x),
+        [] => Err(format!("no {what} {name}")),
+        _ => Err(format!("more than one {what} {name}: {}", found.iter().map(|x| called(x).as_str()).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticket(start: &str) -> Ticket {
+        let id = format!("{start:0<64}");
+        Ticket { name: String::new(), id, project: String::new(), project_id: String::new(), title: String::new(), body: String::new(), reporter: String::new(), assignee: None, status: String::new(), comments: 0, links: 0 }
+    }
+
+    fn project(name: &str, start: &str) -> Project {
+        Project { name: name.into(), id: format!("{start:0<64}"), author: String::new(), members: vec![], tickets: 0, here: true }
+    }
+
+    #[test]
+    fn a_ticket_goes_by_the_shortest_start_that_is_its_own() {
+        let mut ts = [ticket("3f9a2c1"), ticket("3f9a2c28"), ticket("3f9a2c27"), ticket("3f9b"), ticket("a")];
+        name_tickets(&mut ts);
+        assert_eq!(ts.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["t-3f9a2c1", "t-3f9a2c28", "t-3f9a2c27", "t-3f9b00", "t-a00000"]);
+        for t in &ts {
+            for name in [&t.name, &t.name[2..], &t.id, &t.name.to_uppercase().replace("T-", "t-")] {
+                assert_eq!(find_ticket(&ts, name).unwrap().id, t.id, "{name}");
+            }
+        }
+        let e = find_ticket(&ts, "t-3f9a2c").unwrap_err();
+        assert!(e.contains("more than one") && e.contains("t-3f9a2c1, t-3f9a2c28, t-3f9a2c27"), "{e}");
+        assert!(find_ticket(&ts, "t-3f9b0").unwrap_err().contains("at least 6"));
+        assert!(find_ticket(&ts, "t-ffffff").unwrap_err().contains("no ticket"));
+        assert!(find_ticket(&ts, "").is_err());
+    }
+
+    #[test]
+    fn a_project_goes_by_its_name_unless_another_has_it() {
+        let mut ps = [project("ntwk", "11aa22b"), project("chat", "22"), project("ntwk", "11aa22c"), project("220000", "44")];
+        name_projects(&mut ps);
+        assert_eq!(ps.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["11aa22b", "chat", "11aa22c", "220000"]);
+        assert_eq!(find_project(&ps, "chat").unwrap().id, ps[1].id);
+        assert_eq!(find_project(&ps, "11aa22c").unwrap().id, ps[2].id);
+        assert!(find_project(&ps, "ntwk").is_err(), "which?");
+        assert!(find_project(&ps, "220000").unwrap_err().contains("more than one"), "one's name, and another's id");
+    }
+}

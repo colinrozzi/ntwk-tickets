@@ -1,0 +1,36 @@
+[package]
+name = "ntwk-tickets"
+version = "0.1.0"
+edition = "2021"
+description = "Tickets on ntwk: a node, the tickets core beside it, and one-shot commands"
+
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ntwk-tickets"
+path = "src/main.rs"
+
+[dependencies]
+ntwk-host = { git = "https://github.com/colinrozzi/ntwk", branch = "main" }
+theater-native = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-self = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-filesystem = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-message-server = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-rpc = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-keys = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-random = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-lifecycle = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-tcp = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+theater-handler-runtime = { git = "https://github.com/colinrozzi/theater", branch = "main" }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ntwk-syncer = { git = "https://github.com/colinrozzi/ntwk", branch = "main" }
+
+[dev-dependencies]
+tempfile = "3"
+ed25519-dalek = "2"
+sha2 = "0.10"
