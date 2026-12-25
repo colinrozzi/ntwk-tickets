@@ -1,0 +1,406 @@
+//! One-shot commands, for people, scripts and agents: `ntwk-tickets ls`, `new`, `comment`, ...
+//!
+//! Each starts an app of its own, in a home no other process is using, unlisted and without its
+//! actors' logs; catches up with the cores on this machine; does the one thing; and waits until
+//! another node has it. stdout is the answer (a table, a ticket, or JSON), stderr is everything else.
+
+use std::cell::RefCell;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use ntwk_tickets::names::{find_key, find_project, find_ticket};
+use ntwk_tickets::{App, Change, Options, Project, Ticket, STATUSES, UNLISTED};
+
+use crate::{home, USAGE};
+
+pub const COMMANDS: [&str; 10] = ["me", "projects", "project", "new", "ls", "show", "status", "assign", "comment", "link"];
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Asked wrongly; no other node is up; timed out (as timeout(1) says it)
+pub const MISUSED: u8 = 2;
+const ALONE: u8 = 3;
+const TIMED_OUT: u8 = 124;
+
+/// How often the app is asked again while waiting
+const POLL: Duration = Duration::from_millis(100);
+
+#[derive(Debug, PartialEq)]
+struct Args {
+    json: bool,
+    timeout: Duration,
+    project: Option<String>,
+    status: Option<String>,
+    assignee: Option<String>,
+    /// the command's arguments
+    words: Vec<String>,
+}
+
+/// Options come before a ticket's body or a comment, which is taken as it is. `--` ends them, for
+/// one that starts with an option
+fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
+    // how many words come before the text
+    let before = match command {
+        "new" => 2,
+        "comment" => 1,
+        _ => usize::MAX,
+    };
+    let mut a = Args { json: false, timeout: DEFAULT_TIMEOUT, project: None, status: None, assignee: None, words: Vec::new() };
+    let mut it = args.iter();
+    let mut options = true;
+    while let Some(&arg) = it.next() {
+        if !options || !arg.starts_with("--") {
+            a.words.push(arg.to_string());
+            options &= a.words.len() <= before;
+            continue;
+        }
+        let mut value = || it.next().map(|v| v.to_string()).ok_or(format!("{arg} wants a value"));
+        match arg {
+            "--" => options = false,
+            "--json" => a.json = true,
+            "--project" if command == "ls" => a.project = Some(value()?),
+            "--status" if command == "ls" => a.status = Some(value()?),
+            "--assignee" if command == "ls" => a.assignee = Some(value()?),
+            "--timeout" => {
+                let v = value()?;
+                a.timeout = v.parse().ok().filter(|n| *n > 0).map(Duration::from_secs).ok_or(format!("--timeout is a number of seconds, not {v}"))?;
+            }
+            _ => return Err(format!("{command} has no option {arg}")),
+        }
+    }
+    let words: Vec<&str> = a.words.iter().map(|w| w.as_str()).collect();
+    let right = match (command, words.as_slice()) {
+        ("me" | "projects" | "ls", []) | ("show", [_]) | ("status" | "assign" | "link", [_, _]) => true,
+        ("project", ["new", _, ..] | ["add" | "remove" | "join", _, _]) => true,
+        ("new" | "comment", [_, _, ..]) => true,
+        _ => false,
+    };
+    if !right {
+        return Err(format!("{command}: wrong arguments"));
+    }
+    let status = if command == "status" { Some(words[1]) } else { a.status.as_deref() };
+    if let Some(s) = status.filter(|s| !STATUSES.contains(s)) {
+        return Err(format!("{s} isn't a status: one of {}", STATUSES.join(", ")));
+    }
+    Ok(a)
+}
+
+/// Why a command didn't do it
+enum Failed {
+    /// no other node is up that would take it
+    Alone(String),
+    Because(String),
+}
+
+impl From<String> for Failed {
+    fn from(e: String) -> Self {
+        Failed::Because(e)
+    }
+}
+
+pub async fn main(command: &str, args: &[&str]) -> ExitCode {
+    let args = match parse(command, args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("ntwk-tickets: {e}\n{USAGE}");
+            return ExitCode::from(MISUSED);
+        }
+    };
+    let waiting = RefCell::new("starting up".to_string());
+    match tokio::time::timeout(args.timeout, run(command, &args, &waiting)).await {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(Failed::Because(e))) => {
+            eprintln!("ntwk-tickets: {e}");
+            ExitCode::FAILURE
+        }
+        Ok(Err(Failed::Alone(what))) => {
+            eprintln!("ntwk-tickets: {what} (`ntwk-tickets keep` runs one), so nothing was written");
+            ExitCode::from(ALONE)
+        }
+        Err(_) => {
+            eprintln!("ntwk-tickets: timed out after {}s: {}", args.timeout.as_secs(), waiting.borrow());
+            ExitCode::from(TIMED_OUT)
+        }
+    }
+}
+
+/// What a command answers with
+enum Answer {
+    Project(String),
+    Ticket(String),
+}
+
+async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<(), Failed> {
+    let app = App::run_spare(Options::new(home().join("cli"), UNLISTED.to_string()), false, &home().join("spare"), false).await?;
+    let now = |what: &str| *waiting.borrow_mut() = what.to_string();
+    let words: Vec<&str> = args.words.iter().map(|w| w.as_str()).collect();
+    if command == "me" {
+        return print(args.json, app.key(), || println!("{}", app.key())).map_err(Failed::from);
+    }
+
+    now("catching up with the other nodes");
+    let alone = app.caught_up().await?.is_none();
+    if matches!(command, "projects" | "ls" | "show") {
+        if alone {
+            eprintln!("ntwk-tickets: no other node is up here: this is what was known last");
+        }
+        let answered = match command {
+            "projects" => projects(&app, args.json).await,
+            "ls" => ls(&app, args).await,
+            _ => show(&app, words[0], args.json).await,
+        };
+        return answered.map_err(Failed::from);
+    }
+
+    // nothing is written until someone is there to take it: else it would wait in this home, and
+    // happen whenever a later command took that up
+    if alone {
+        return Err(Failed::Alone("no other node is up here".to_string()));
+    }
+    // what's written: its project and the event; and what to show for it. No event: it was so already
+    let me = app.key().to_string();
+    let (project, event, answer) = match (command, words.as_slice()) {
+        ("project", ["new", name, members @ ..]) => {
+            mine_up(&app).await?;
+            let members: Vec<String> = members.iter().map(|m| key(m, &me)).collect::<Result<_, _>>()?;
+            let id = app.start(name, &members).await?;
+            (id.clone(), Some(id.clone()), Answer::Project(id))
+        }
+        ("project", ["join", id, via]) => {
+            mine_up(&app).await?;
+            let (id, via) = (key(id, &me).map_err(|_| "join wants the project's whole id, 64 hex".to_string())?, key(via, &me)?);
+            now("the project hasn't come: is a node of that member's up here, and are you a member (`ntwk-tickets me` is your key)?");
+            app.join(&id, &via).await?;
+            while !app.projects().await?.iter().any(|p| p.here && p.id == id) {
+                tokio::time::sleep(POLL).await;
+            }
+            app.caught_up().await?;
+            (id.clone(), Some(id.clone()), Answer::Project(id))
+        }
+        ("project", [change, name, k]) => {
+            let projects = app.projects().await?;
+            let p = find_project(&projects, name)?;
+            others_up(&app, &p.id, &p.name).await?;
+            let event = if *change == "add" {
+                let k = key(k, &me)?;
+                if p.members.contains(&k) { None } else { Some(app.add(&p.id, &k).await?) }
+            } else {
+                Some(app.remove(&p.id, member(&p.members, k, &me)?).await?)
+            };
+            (p.id.clone(), event, Answer::Project(p.id.clone()))
+        }
+        ("new", [name, title, body @ ..]) => {
+            let projects = app.projects().await?;
+            let p = find_project(&projects, name)?;
+            others_up(&app, &p.id, &p.name).await?;
+            let id = app.open(&p.id, title, &body.join(" ")).await?;
+            (p.id.clone(), Some(id.clone()), Answer::Ticket(id))
+        }
+        (_, [name, rest @ ..]) => {
+            let tickets = app.tickets().await?;
+            let t = find_ticket(&tickets, name)?;
+            others_up(&app, &t.project_id, &t.project).await?;
+            let said = rest.join(" ");
+            let event = match command {
+                "status" if t.status == said => None,
+                "status" => Some(app.set_status(&t.id, &said).await?),
+                "assign" => {
+                    let projects = app.projects().await?;
+                    let p = projects.iter().find(|p| p.id == t.project_id).ok_or("its project is gone".to_string())?;
+                    let to = member(&p.members, &said, &me)?;
+                    if t.assignee.as_ref() == Some(to) { None } else { Some(app.assign(&t.id, to).await?) }
+                }
+                "comment" => Some(app.comment(&t.id, &said).await?),
+                _ => Some(app.link(&t.id, &said).await?),
+            };
+            (t.project_id.clone(), event, Answer::Ticket(t.id.clone()))
+        }
+        _ => return Err(format!("{command}: wrong arguments").into()),
+    };
+    if let Some(event) = event {
+        now("it's written, but no other node has said it has it. It's kept here, and goes out with a later command");
+        // a project that's new to my nodes has to reach one of them, not only its other members'
+        let whose = (command == "project" && matches!(words[0], "new" | "join")).then_some(me.as_str());
+        while !app.reached(&project, &event, whose).await? {
+            tokio::time::sleep(POLL).await;
+        }
+    }
+    match answer {
+        Answer::Project(id) => {
+            let p = app.projects().await?.into_iter().find(|p| p.id == id).ok_or("the project is gone".to_string())?;
+            print(args.json, &p, || print_project(&p))?;
+        }
+        Answer::Ticket(id) => {
+            let (t, _) = app.ticket(&id).await?.ok_or("the ticket is gone".to_string())?;
+            print(args.json, &t, || print_ticket(&t))?;
+        }
+    }
+    Ok(())
+}
+
+/// Another node of mine is up: only they take up a project that's new
+async fn mine_up(app: &App) -> Result<(), Failed> {
+    if app.connected().await?.iter().any(|p| p.key == app.key()) {
+        return Ok(());
+    }
+    Err(Failed::Alone("no other node of yours is up here".to_string()))
+}
+
+/// Another node with this project is up
+async fn others_up(app: &App, id: &str, name: &str) -> Result<(), Failed> {
+    if app.connected().await?.iter().any(|p| p.projects.iter().any(|x| x == id)) {
+        return Ok(());
+    }
+    Err(Failed::Alone(format!("no other node with {} is up here", line(name))))
+}
+
+/// A key said whole, or `me`
+fn key(k: &str, me: &str) -> Result<String, String> {
+    match k.to_ascii_lowercase() {
+        k if k == "me" => Ok(me.to_string()),
+        k if k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(k),
+        _ => Err(format!("{k} isn't a key: 64 hex")),
+    }
+}
+
+/// A member said by their key, its start, or `me`
+fn member<'a>(members: &'a [String], k: &str, me: &str) -> Result<&'a String, String> {
+    find_key(members, if k == "me" { me } else { k })
+}
+
+// ── answers ─────────────────────────────────────────────────────────────────
+
+fn print(json: bool, v: &(impl serde::Serialize + ?Sized), table: impl FnOnce()) -> Result<(), String> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(v).map_err(|e| e.to_string())?);
+    } else {
+        table();
+    }
+    Ok(())
+}
+
+/// Others' words, as this terminal should have them: nothing that moves its cursor or the like
+fn plain(x: &str) -> String {
+    x.chars().map(|c| if c.is_control() && c != '\n' && c != '\t' { '\u{fffd}' } else { c }).collect()
+}
+
+/// The same, on one line
+fn line(x: &str) -> String {
+    plain(x).replace(['\n', '\t'], " ")
+}
+
+/// A key, short
+fn who(key: &str) -> &str {
+    &key[..key.len().min(8)]
+}
+
+fn print_project(p: &Project) {
+    println!("{}  {}  {} tickets", line(&p.name), p.id, p.tickets);
+    for m in &p.members {
+        println!("  member {m}");
+    }
+}
+
+fn print_ticket(t: &Ticket) {
+    println!("{}  {:<11}  {}  {:<8}  {}", t.name, t.status, line(&t.project), t.assignee.as_deref().map_or("-", who), line(&t.title));
+}
+
+async fn projects(app: &App, json: bool) -> Result<(), String> {
+    let mut projects = app.projects().await?;
+    projects.retain(|p| p.here);
+    projects.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+    print(json, &projects, || projects.iter().for_each(print_project))
+}
+
+async fn ls(app: &App, args: &Args) -> Result<(), String> {
+    let projects = app.projects().await?;
+    let project = args.project.as_deref().map(|p| find_project(&projects, p)).transpose()?;
+    let assignee = match args.assignee.as_deref() {
+        None => None,
+        Some("me") => Some(app.key().to_string()),
+        Some(k) if k.len() >= 6 && k.bytes().all(|b| b.is_ascii_hexdigit()) => Some(k.to_ascii_lowercase()),
+        Some(k) => return Err(format!("{k} isn't a key, or the start of one")),
+    };
+    let mut tickets = app.tickets().await?;
+    tickets.retain(|t| {
+        project.is_none_or(|p| p.id == t.project_id)
+            && args.status.as_ref().is_none_or(|s| *s == t.status)
+            && assignee.as_ref().is_none_or(|k| t.assignee.as_ref().is_some_and(|a| a.starts_with(k)))
+    });
+    let rank = |t: &Ticket| STATUSES.iter().position(|s| *s == t.status);
+    tickets.sort_by(|a, b| (&a.project, rank(a), &a.id).cmp(&(&b.project, rank(b), &b.id)));
+    print(args.json, &tickets, || tickets.iter().for_each(print_ticket))
+}
+
+/// A ticket, with what happened to it
+#[derive(serde::Serialize)]
+struct Whole {
+    #[serde(flatten)]
+    ticket: Ticket,
+    changes: Vec<Change>,
+}
+
+async fn show(app: &App, name: &str, json: bool) -> Result<(), String> {
+    let tickets = app.tickets().await?;
+    let (ticket, changes) = app.ticket(&find_ticket(&tickets, name)?.id).await?.ok_or("the ticket is gone")?;
+    let whole = Whole { ticket, changes };
+    print(json, &whole, || {
+        let t = &whole.ticket;
+        println!("{}  {}", t.name, line(&t.title));
+        println!("{} in {}, by {}, {}", t.status, line(&t.project), who(&t.reporter), t.assignee.as_deref().map_or("for no one".to_string(), |a| format!("for {}", who(a))));
+        if !t.body.is_empty() {
+            println!("\n{}", plain(&t.body));
+        }
+        for c in &whole.changes {
+            let by = who(&c.author);
+            match c.kind.as_str() {
+                "status" => println!("\n{by} made it {}", c.text),
+                "assign" => println!("\n{by} gave it to {}", who(&c.text)),
+                "link" => println!("\n{by} linked {}", line(&c.text)),
+                _ => println!("\n{by} said:\n  {}", plain(&c.text).replace('\n', "\n  ")),
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(a: &Args) -> Vec<&str> {
+        a.words.iter().map(|w| w.as_str()).collect()
+    }
+
+    #[test]
+    fn options_go_before_a_body_or_a_comment_which_keeps_its_own() {
+        let a = parse("new", &["p", "--timeout", "5", "title", "--json", "the", "--status", "flag"]).unwrap();
+        assert_eq!((a.timeout, a.json, words(&a)), (Duration::from_secs(5), true, vec!["p", "title", "the", "--status", "flag"]));
+        let a = parse("comment", &["--json", "t-123456", "see", "--json", "--", "x"]).unwrap();
+        assert_eq!((a.json, words(&a)), (true, vec!["t-123456", "see", "--json", "--", "x"]));
+        assert_eq!(words(&parse("comment", &["t-123456", "--", "--json is broken"]).unwrap()), ["t-123456", "--json is broken"]);
+        let a = parse("ls", &["--project", "p", "--status", "done", "--assignee", "me"]).unwrap();
+        assert_eq!((a.project.as_deref(), a.status.as_deref(), a.assignee.as_deref()), (Some("p"), Some("done"), Some("me")));
+    }
+
+    #[test]
+    fn what_a_command_cannot_mean_is_refused() {
+        for (command, args) in [
+            ("ls", vec!["x"]),
+            ("ls", vec!["--status", "finished"]),
+            ("ls", vec!["--project"]),
+            ("projects", vec!["--status", "done"]),
+            ("project", vec![]),
+            ("project", vec!["new"]),
+            ("project", vec!["add", "p"]),
+            ("project", vec!["rename", "p", "q"]),
+            ("new", vec!["p"]),
+            ("show", vec![]),
+            ("status", vec!["t-123456", "finished"]),
+            ("comment", vec!["t-123456"]),
+            ("link", vec!["t-123456", "a", "b"]),
+            ("status", vec!["t-123456", "done", "--timeout", "0"]),
+        ] {
+            assert!(parse(command, &args).is_err(), "{command} {args:?}");
+        }
+    }
+}
