@@ -62,15 +62,15 @@ fn rules_add(project: String, key: String) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "remove")]
 fn rules_remove(project: String, key: String) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "open")]
-fn rules_open(project: String, title: String, body: String) -> Result<String, String>;
+fn rules_open(project: String, title: String, body: String, parent: String) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "status")]
 fn rules_status(ticket: String, status: String) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "assign")]
 fn rules_assign(ticket: String, key: String) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "comment")]
-fn rules_comment(ticket: String, text: String) -> Result<String, String>;
+fn rules_comment(ticket: String, text: String, as_runner: bool) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "link")]
-fn rules_link(ticket: String, to: String) -> Result<String, String>;
+fn rules_link(ticket: String, to: String, as_runner: bool) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "join")]
 fn rules_join(project: String, via: String) -> Result<(), String>;
 #[import(module = "ntwk:tickets/rules", name = "held")]
@@ -261,8 +261,8 @@ fn remove(project: String, key: String) -> Value {
 }
 
 #[export(name = "ntwk:tickets/core.open")]
-fn open(project: String, title: String, body: String) -> Value {
-    string(ready().and_then(|_| rules_open(project, title, body)))
+fn open(project: String, title: String, body: String, parent: String) -> Value {
+    string(ready().and_then(|_| rules_open(project, title, body, parent)))
 }
 
 #[export(name = "ntwk:tickets/core.status")]
@@ -276,13 +276,13 @@ fn assign(ticket: String, key: String) -> Value {
 }
 
 #[export(name = "ntwk:tickets/core.comment")]
-fn comment(ticket: String, text: String) -> Value {
-    string(ready().and_then(|_| rules_comment(ticket, text)))
+fn comment(ticket: String, text: String, as_runner: bool) -> Value {
+    string(ready().and_then(|_| rules_comment(ticket, text, as_runner)))
 }
 
 #[export(name = "ntwk:tickets/core.link")]
-fn link(ticket: String, to: String) -> Value {
-    string(ready().and_then(|_| rules_link(ticket, to)))
+fn link(ticket: String, to: String, as_runner: bool) -> Value {
+    string(ready().and_then(|_| rules_link(ticket, to, as_runner)))
 }
 
 #[export(name = "ntwk:tickets/core.join")]

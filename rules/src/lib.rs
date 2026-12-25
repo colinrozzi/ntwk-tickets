@@ -50,6 +50,8 @@ fn notification(message: Vec<u8>) -> Value;
 
 /// The key I write with, and my nodes prove themselves with
 const KEY: &str = "ntwk-me";
+/// A runner's own key: what it signs for its agents with
+const RUNNER_KEY: &str = "ntwk-runner";
 /// The most parents an event names
 const MAX_PARENTS: usize = 16;
 const STATUSES: [&str; 4] = ["open", "in-progress", "done", "closed"];
@@ -498,6 +500,7 @@ fn ticket_value(sc: &Scope, t: &Machine, g: &Ev) -> Value {
         vec![
             ("id", s(&t.id)),
             ("project", s(&sc.project.id)),
+            ("parent", s(Some(g.get("parent")).filter(|p| is_id(p)).unwrap_or(""))),
             ("title", s(g.get("title"))),
             ("body", s(&g.rest)),
             ("reporter", s(&g.author)),
@@ -529,35 +532,48 @@ fn change_value(e: &Ev) -> Value {
     )
 }
 
-fn publish(sm: Option<&str>, parents: Vec<String>, body: String) -> Result<String, String> {
+fn publish(key: &str, sm: Option<&str>, parents: Vec<String>, body: String) -> Result<String, String> {
     let sm = Value::Option { inner_type: ValueType::String, value: sm.map(|x| Box::new(s(x))) };
-    node_publish(KEY.to_string(), sm, parents, body.into_bytes())
+    node_publish(key.to_string(), sm, parents, body.into_bytes())
+}
+
+fn signer(as_runner: bool) -> &'static str {
+    if as_runner {
+        RUNNER_KEY
+    } else {
+        KEY
+    }
 }
 
 fn heads(m: &Machine) -> Vec<String> {
     m.heads.iter().take(MAX_PARENTS).cloned().collect()
 }
 
-/// Of a project I may write in
-fn in_project<T>(project: &str, f: impl FnOnce(&State, &Scope) -> Result<T, String>) -> Result<T, String> {
+/// Of a project this key (mine, or my runner's) may write in
+fn in_project<T>(project: &str, who: &str, f: impl FnOnce(&State, &Scope) -> Result<T, String>) -> Result<T, String> {
     set_up()?;
     STATE.with(|st| {
         let sc = st.scopes.get(project).filter(|sc| sc.here()).ok_or("no such project")?;
-        if !sc.members.contains(&st.me) {
-            return Err(format!("you aren't a member of {}", sc.genesis().map_or("", |g| g.get("name"))));
+        if !sc.members.contains(who) {
+            let name = sc.genesis().map_or("", |g| g.get("name"));
+            return Err(if who == st.me {
+                format!("you aren't a member of {}", name)
+            } else {
+                format!("the runner isn't a member of {}: `ntwk-tickets project add {} {}` adds it", name, &project[..12], who)
+            });
         }
         f(st, sc)
     })
 }
 
-/// Of a ticket whose project I may write in: with `runs`, only as its reporter or its assignee
-fn in_ticket<T>(ticket: &str, runs: bool, f: impl FnOnce(&State, &Scope, &Machine) -> Result<T, String>) -> Result<T, String> {
+/// Of a ticket whose project this key may write in: with `runs`, only as its reporter or its assignee
+fn in_ticket<T>(ticket: &str, who: &str, runs: bool, f: impl FnOnce(&State, &Scope, &Machine) -> Result<T, String>) -> Result<T, String> {
     set_up()?;
     let project = STATE.with(|st| st.scopes.iter().find(|(_, sc)| sc.tickets.get(ticket).map_or(false, |t| sc.shown(t).is_some())).map(|(p, _)| p.clone())).ok_or("no such ticket")?;
-    in_project(&project, |st, sc| {
+    in_project(&project, who, |st, sc| {
         let t = &sc.tickets[ticket];
         // as every node will judge it: by the parents it's going to have
-        if runs && !t.runs(&st.me, t.past(&heads(t)).as_ref()) {
+        if runs && !t.runs(who, t.past(&heads(t)).as_ref()) {
             return Err("only its reporter and its assignee may do that".to_string());
         }
         f(st, sc, t)
@@ -565,9 +581,10 @@ fn in_ticket<T>(ticket: &str, runs: bool, f: impl FnOnce(&State, &Scope, &Machin
 }
 
 /// Write an event of a ticket
-fn write(ticket: &str, runs: bool, kind: &str, rest: &str) -> Result<String, String> {
-    let (project, parents) = in_ticket(ticket, runs, |_, sc, t| Ok((sc.project.id.clone(), heads(t))))?;
-    publish(Some(ticket), parents, format!("kind {}\nproject {}\n{}", kind, project, rest))
+fn write(ticket: &str, key: &str, runs: bool, kind: &str, rest: &str) -> Result<String, String> {
+    let who = if key == KEY { my_key() } else { node_key(key.to_string())? };
+    let (project, parents) = in_ticket(ticket, &who, runs, |_, sc, t| Ok((sc.project.id.clone(), heads(t))))?;
+    publish(key, Some(ticket), parents, format!("kind {}\nproject {}\n{}", kind, project, rest))
 }
 
 // ── ntwk:tickets/rules ──────────────────────────────────────────────────────
@@ -639,7 +656,7 @@ fn start(name: String, members: Vec<String>) -> Value {
             a_key(m)?;
             body.push_str(&format!("member {}\n", m));
         }
-        publish(None, Vec::new(), format!("{}nonce {:016x}\n", body, random_u64()))
+        publish(KEY, None, Vec::new(), format!("{}nonce {:016x}\n", body, random_u64()))
     })())
 }
 
@@ -647,15 +664,15 @@ fn start(name: String, members: Vec<String>) -> Value {
 fn add(project: String, key: String) -> Value {
     string((|| {
         a_key(&key)?;
-        let parents = in_project(&project, |_, sc| if sc.members.contains(&key) { Err("it's a member already".to_string()) } else { Ok(heads(&sc.project)) })?;
-        publish(Some(&project), parents, format!("kind add\nkey {}\n", key))
+        let parents = in_project(&project, &my_key(), |_, sc| if sc.members.contains(&key) { Err("it's a member already".to_string()) } else { Ok(heads(&sc.project)) })?;
+        publish(KEY, Some(&project), parents, format!("kind add\nkey {}\n", key))
     })())
 }
 
 #[export(name = "ntwk:tickets/rules.remove")]
 fn remove(project: String, key: String) -> Value {
     string((|| {
-        let parents = in_project(&project, |_, sc| {
+        let parents = in_project(&project, &my_key(), |_, sc| {
             if !sc.members.contains(&key) {
                 return Err("it isn't a member".to_string());
             }
@@ -664,16 +681,23 @@ fn remove(project: String, key: String) -> Value {
             }
             Ok(heads(&sc.project))
         })?;
-        publish(Some(&project), parents, format!("kind remove\nkey {}\n", key))
+        publish(KEY, Some(&project), parents, format!("kind remove\nkey {}\n", key))
     })())
 }
 
 #[export(name = "ntwk:tickets/rules.open")]
-fn open(project: String, title: String, body: String) -> Value {
+fn open(project: String, title: String, body: String, parent: String) -> Value {
     string((|| {
-        in_project(&project, |_, _| Ok(()))?;
+        in_project(&project, &my_key(), |_, sc| {
+            if parent.is_empty() || sc.tickets.get(&parent).map_or(false, |t| sc.shown(t).is_some()) {
+                Ok(())
+            } else {
+                Err("a ticket's parent is another of its project's".to_string())
+            }
+        })?;
+        let parent = if parent.is_empty() { String::new() } else { format!("parent {}\n", parent) };
         let title = one_line("a title", &title, MAX_LINE)?;
-        publish(None, Vec::new(), format!("kind ticket\nproject {}\ntitle {}\nnonce {:016x}\n\n{}", project, title, random_u64(), body.trim()))
+        publish(KEY, None, Vec::new(), format!("kind ticket\nproject {}\n{}title {}\nnonce {:016x}\n\n{}", project, parent, title, random_u64(), body.trim()))
     })())
 }
 
@@ -683,7 +707,7 @@ fn status(ticket: String, status: String) -> Value {
         if !STATUSES.contains(&status.as_str()) {
             return Err(format!("a status is one of {}", STATUSES.join(", ")));
         }
-        write(&ticket, true, "status", &format!("status {}\n", status))
+        write(&ticket, KEY, true, "status", &format!("status {}\n", status))
     })())
 }
 
@@ -692,24 +716,24 @@ fn assign(ticket: String, key: String) -> Value {
     string((|| {
         a_key(&key)?;
         // its node wouldn't get the ticket
-        in_ticket(&ticket, true, |_, sc, _| if sc.members.contains(&key) { Ok(()) } else { Err(format!("{} isn't a member of its project: add it first", &key[..8])) })?;
-        write(&ticket, true, "assign", &format!("key {}\n", key))
+        in_ticket(&ticket, &my_key(), true, |_, sc, _| if sc.members.contains(&key) { Ok(()) } else { Err(format!("{} isn't a member of its project: add it first", &key[..8])) })?;
+        write(&ticket, KEY, true, "assign", &format!("key {}\n", key))
     })())
 }
 
 #[export(name = "ntwk:tickets/rules.comment")]
-fn comment(ticket: String, said: String) -> Value {
+fn comment(ticket: String, said: String, as_runner: bool) -> Value {
     string((|| {
         if said.trim().is_empty() {
             return Err("nothing to say".to_string());
         }
-        write(&ticket, false, "comment", &format!("\n{}", said))
+        write(&ticket, signer(as_runner), false, "comment", &format!("\n{}", said))
     })())
 }
 
 #[export(name = "ntwk:tickets/rules.link")]
-fn link(ticket: String, to: String) -> Value {
-    string(one_line("a link", &to, MAX_LINE).and_then(|to| write(&ticket, false, "link", &format!("ref {}\n", to))))
+fn link(ticket: String, to: String, as_runner: bool) -> Value {
+    string(one_line("a link", &to, MAX_LINE).and_then(|to| write(&ticket, signer(as_runner), false, "link", &format!("ref {}\n", to))))
 }
 
 #[export(name = "ntwk:tickets/rules.join")]

@@ -251,3 +251,79 @@ async fn someone_else_joins_with_their_own_keeper() {
     let gone = me.json(&["project", "remove", "shared", &theirs[..8]]).await;
     assert_eq!(gone["members"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ticket_is_part_of_another_of_its_project() {
+    let w = World::new();
+    let me = w.me();
+    let _k = me.keep().await;
+    me.ok(&["project", "new", "ntwk"]).await;
+    me.ok(&["project", "new", "other"]).await;
+    let top = me.json(&["new", "ntwk", "the whole"]).await;
+    assert_eq!(top["parent"], Value::Null);
+    let (name, id) = (text(&top["name"]), text(&top["id"]));
+    let a = me.json(&["new", "--parent", name, "ntwk", "a part", "its", "--parent", "is a word"]).await;
+    assert_eq!((text(&a["parent"]), text(&a["body"])), (id, "its --parent is a word"));
+    let b = me.json(&["new", "--parent", id, "ntwk", "another"]).await;
+    let under = me.json(&["new", "--parent", text(&a["name"]), "ntwk", "a part of a part"]).await;
+
+    // its own parts, not theirs
+    let whole = me.json(&["show", name]).await;
+    let ids = |v: &Value| v.as_array().unwrap().iter().map(|t| text(&t["id"]).to_string()).collect::<BTreeSet<_>>();
+    let parts = BTreeSet::from([text(&a["id"]).to_string(), text(&b["id"]).to_string()]);
+    assert_eq!(ids(&whole["children"]), parts);
+    assert_eq!(ids(&me.json(&["ls", "--parent", name]).await), parts);
+    assert!(ids(&me.json(&["show", text(&under["name"])]).await["children"]).is_empty());
+    let (shown, part) = (me.ok(&["show", name]).await, me.ok(&["show", text(&a["name"])]).await);
+    assert!(shown.contains("a part") && shown.contains("another") && !shown.contains("part of a part"), "{shown}");
+    assert!(part.contains(&format!("part of {name}  the whole")), "{part}");
+
+    let (o, l) = tokio::join!(me.cmd(&["new", "--parent", name, "other", "x"]), me.cmd(&["new", "--parent", "t-000000", "ntwk", "x"]));
+    assert_eq!((o.status.code(), l.status.code()), (Some(1), Some(1)));
+    assert!(err(&o).contains("a ticket's parent is in its own project"), "{o:?}");
+    assert!(err(&l).contains("no ticket t-000000"), "{l:?}");
+    assert_eq!(me.json(&["ls"]).await.as_array().unwrap().len(), 4, "neither was opened");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runner_signs_what_its_agents_say_once_it_is_a_member() {
+    let w = World::new();
+    let me = w.me();
+    let _k = me.keep().await;
+    me.ok(&["project", "new", "ntwk"]).await;
+    let t = me.json(&["new", "ntwk", "for an agent"]).await;
+    let name = text(&t["name"]);
+
+    // with no runner on this machine there's no key to sign with, and none is made
+    let key = w.at("me/keys/ntwk-runner.key");
+    let o = me.cmd(&["comment", "--as", "runner", name, "hi"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("no runner's key here"), "{o:?}");
+    assert!(!key.exists());
+
+    // a runner's key, made here as someone's own is
+    let other = Someone { world: &w, name: "runner" };
+    let runner = other.ok(&["me"]).await;
+    std::fs::copy(w.at("runner/keys/ntwk-me.key"), &key).unwrap();
+
+    // it isn't a member: nothing is written, and it says what to run, which does it
+    let o = me.cmd(&["comment", "--as", "runner", name, "hi"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    let said = err(&o);
+    let run = said.split('`').nth(1).unwrap_or_else(|| panic!("{said}"));
+    let words: Vec<&str> = run.split(' ').collect();
+    assert_eq!((&words[..3], words[4]), (&["ntwk-tickets", "project", "add"][..], runner.as_str()));
+    me.ok(&words[1..]).await;
+
+    me.ok(&["comment", "--as", "runner", name, "done, see", "--as", "the PR"]).await;
+    me.ok(&["link", "--as", "runner", name, "https://example.com/pr/2"]).await;
+    me.ok(&["comment", name, "thanks"]).await;
+    let whole = me.json(&["show", name]).await;
+    let changes: Vec<(&str, &str)> = whole["changes"].as_array().unwrap().iter().map(|c| (text(&c["author"]), text(&c["text"]))).collect();
+    let mine = text(&whole["reporter"]);
+    assert_eq!(changes, [(runner.as_str(), "done, see --as the PR"), (runner.as_str(), "https://example.com/pr/2"), (mine, "thanks")]);
+
+    // a ticket's status and whose it is stay a person's
+    let (s, a) = tokio::join!(me.cmd(&["status", "--as", "runner", name, "done"]), me.cmd(&["assign", "--as", "runner", name, "me"]));
+    assert_eq!((s.status.code(), a.status.code()), (Some(2), Some(2)));
+}

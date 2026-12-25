@@ -31,20 +31,20 @@ ntwk-tickets ls --project ntwk --status open --json
 | `project new <name> [member...]` | start one; you're a member |
 | `project add\|remove <project> <key>` | |
 | `project join <project id> <key>` | a project someone added you to, through a member's key |
-| `new <project> <title> [body...]` | open a ticket |
-| `ls [--project <p>] [--status <s>] [--assignee <key\|me>]` | |
-| `show <ticket>` | with all that happened to it: its comments, links, statuses and assignees |
+| `new [--parent <ticket>] <project> <title> [body...]` | open a ticket, perhaps as part of another of the project |
+| `ls [--project <p>] [--status <s>] [--assignee <key\|me>] [--parent <ticket>]` | |
+| `show <ticket>` | with its parts, and all that happened to it: its comments, links, statuses and assignees |
 | `status <ticket> <status>` | `open`, `in-progress`, `done` or `closed` |
 | `assign <ticket> <key\|me>` | |
-| `comment <ticket> <text...>` | |
-| `link <ticket> <url-or-ref>` | a PR, a branch, an agent, another ticket |
+| `comment [--as runner] <ticket> <text...>` | as runner: signed by this machine's runner, for its agent (see Who signs) |
+| `link [--as runner] <ticket> <url-or-ref>` | a PR, a branch, an agent, another ticket |
 | `keep` | stay up, for the others to sync with |
 
 Each is a node of its own for a moment: it takes a free home (locked, so any number run at once),
 catches up with the nodes on this machine, does its one thing, waits until another node has it, and
 exits. A change prints the ticket or project as it is after it. Setting what's so already writes nothing.
 
-- `--json` prints the answer as JSON (`show`: the ticket, with its `changes`), and `--timeout <seconds>`
+- `--json` prints the answer as JSON (`show`: the ticket, with its `children` and `changes`), and `--timeout <seconds>`
   is how long to wait, 60 if not said. Options go before a body or a comment, which is taken as it is;
   `--` ends them.
 - Exit codes: 0 done; 1 it failed, and stderr says why; 2 asked wrongly; 3 no other node is up that has
@@ -69,7 +69,7 @@ A **ticket**:
 
 | event | written by | says |
 |---|---|---|
-| `ticket` (the genesis) | a member of the project | project, title, body |
+| `ticket` (the genesis) | a member of the project | project, title, body; the ticket it's part of, if any (`parent`) |
 | `status` | its reporter or its assignee | `open`, `in-progress`, `done` or `closed` |
 | `assign` | its reporter or its assignee | who: a member's key (a person's, or a runner's for its agents) |
 | `comment` | any member | text |
@@ -90,6 +90,9 @@ A **ticket**:
 - **Members and tickets** are different machines, whose events don't follow each other. So comments,
   links and tickets count if their author was ever a member: what someone said stays when they go. What
   stops them after is that they're refused here, and that no member's node syncs the project with theirs.
+- **Parts:** a ticket says which it's part of when it's opened, and for good. The parent says nothing: its
+  parts are the tickets of its project that name it. A parent is another machine, so it isn't judged: one
+  that hasn't come, or that's elsewhere, takes nothing from the ticket.
 - **Syncing:** a project and all its tickets sync as one scope, so a thousand tickets in step cost one
   exchange; each of a ticket's events names its project for this. A project syncs with its members'
   nodes, who prove their key, and your own nodes sync every project with each other. A removed member's
@@ -101,18 +104,34 @@ The events' bodies are in [rules/rules.pact](rules/rules.pact).
 
 ## Who signs
 
-You sign as yourself. An agent's runner signs what its agents do, with its runner key (as in
-ntwk-agents), so a ticket can tell your changes from an agent's: "pr298, on runner mac".
+You sign as yourself, with `ntwk-me`. What an agent says on a ticket, its runner signs, with its own key,
+`ntwk-runner` (the one ntwk-agents' runner writes with), so a ticket can tell your words from an agent's:
+
+```sh
+ntwk-tickets comment --as runner t-3f9a2c Done: it was the timer.
+ntwk-tickets link --as runner t-3f9a2c https://github.com/colinrozzi/ntwk/pull/12
+```
+
+- The key is `$NTWK_KEYS/ntwk-runner.key`, on the runner's machine, where its agents are. With none there
+  it's refused, rather than made.
+- The runner's key has to be a member of the project, as anyone's has: if it isn't, nothing is written, and
+  the answer is the command that adds it.
+- Only the event is signed with it. The node is still yours, and syncs as `ntwk-me`, so a runner needs no
+  home or node of its own here, and a keeper needs nothing new.
+- Only a comment or a link: a ticket's status and assignee stay a person's to set. This keeps the record
+  straight, and keeps nothing in: an agent on your machine can reach your key too.
 
 ## With agents
 
-Not built yet, in ntwk-agents:
+`ntwk-agents work --ticket <t-…> <name> <repos>` hands a ticket to an agent (its README says how). The two
+apps don't know each other: each runs the other's commands, and each record names the other.
 
-- `ntwk-agents work --ticket <t-…>` starts an agent with the ticket as its brief.
-- Its runner writes to the ticket as the agent goes: `in-progress` when it starts, its activity and
-  its result as comments, a `link` to its branch or PR.
-- So a ticket goes from open, to an agent, to a PR, to done, and every device sees it. A
-  coordinator (a person or an agent) can hand out open tickets with the one-shot commands.
+- The agent's start says `for <ticket id>`, for good. Here, whoever hands it over links `agent:<id>`, makes
+  the ticket `in-progress` and assigns the runner's key. They sign that, as themselves: only a ticket's
+  reporter or its assignee may set those two.
+- The agent comments, and links its branch or PR, `--as runner`.
+- A ticket's agents are a query: `ntwk-agents ls --json`, those whose `for` is its id. So are its parts:
+  `ntwk-tickets ls --parent <ticket> --json`, or `children` in `show --json`.
 
 ## Building
 

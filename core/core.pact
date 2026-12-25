@@ -23,6 +23,8 @@ record ticket {
     id: string,
     // its project's id
     project: string,
+    // the ticket it's part of, by id, or "" for none
+    parent: string,
     title: string,
     body: string,
     // who opened it
@@ -115,11 +117,11 @@ imports {
         start: func(name: string, members: list<string>) -> result<string, string>,
         add: func(project: string, key: string) -> result<string, string>,
         remove: func(project: string, key: string) -> result<string, string>,
-        open: func(project: string, title: string, body: string) -> result<string, string>,
+        open: func(project: string, title: string, body: string, parent: string) -> result<string, string>,
         status: func(ticket: string, status: string) -> result<string, string>,
         assign: func(ticket: string, key: string) -> result<string, string>,
-        comment: func(ticket: string, text: string) -> result<string, string>,
-        link: func(ticket: string, ref: string) -> result<string, string>,
+        comment: func(ticket: string, text: string, as-runner: bool) -> result<string, string>,
+        link: func(ticket: string, ref: string, as-runner: bool) -> result<string, string>,
         join: func(project: string, via: string) -> result<_, string>,
         noted: func(message: list<u8>) -> noted,
         held: func(id: string) -> bool,
@@ -146,11 +148,11 @@ exports {
     ntwk:tickets/core.start: func(name: string, members: list<string>) -> result<string, string>,
     ntwk:tickets/core.add: func(project: string, key: string) -> result<string, string>,
     ntwk:tickets/core.remove: func(project: string, key: string) -> result<string, string>,
-    ntwk:tickets/core.open: func(project: string, title: string, body: string) -> result<string, string>,
+    ntwk:tickets/core.open: func(project: string, title: string, body: string, parent: string) -> result<string, string>,
     ntwk:tickets/core.status: func(ticket: string, status: string) -> result<string, string>,
     ntwk:tickets/core.assign: func(ticket: string, key: string) -> result<string, string>,
-    ntwk:tickets/core.comment: func(ticket: string, text: string) -> result<string, string>,
-    ntwk:tickets/core.link: func(ticket: string, ref: string) -> result<string, string>,
+    ntwk:tickets/core.comment: func(ticket: string, text: string, as-runner: bool) -> result<string, string>,
+    ntwk:tickets/core.link: func(ticket: string, ref: string, as-runner: bool) -> result<string, string>,
     ntwk:tickets/core.join: func(project: string, via: string) -> result<_, string>,
     // whether a peer (with this key, or any if it's "") holds this event of a project: ask until so
     ntwk:tickets/core.reached: func(project: string, id: string, key: string) -> result<bool, string>,

@@ -24,13 +24,15 @@ const USAGE: &str = "usage: ntwk-tickets keep                  a node that stays
          project new <name> [member...]     members are keys
          project add|remove <project> <key>
          project join <project id> <key>    a project someone added you to, through a member's key
-         new <project> <title> [body...]
-         ls [--project <project>] [--status <status>] [--assignee <key|me>]
+         new [--parent <ticket>] <project> <title> [body...]
+         ls [--project <project>] [--status <status>] [--assignee <key|me>] [--parent <ticket>]
          show <ticket>
          status <ticket> <status>           open, in-progress, done or closed
          assign <ticket> <key|me>
-         comment <ticket> <text...>
-         link <ticket> <url-or-ref>         a PR, a branch, an agent, another ticket
+         comment [--as runner] <ticket> <text...>
+         link [--as runner] <ticket> <url-or-ref>
+                                            a PR, a branch, an agent, another ticket. As runner:
+                                            signed by this machine's runner, for its agent
        each with [--json] and [--timeout <seconds>] (60). Options go before a body or a comment
        (`--` ends them). A ticket goes by t- and the start of its id; a project by its name or the
        start of its id; a member by the start of their key. Exits 0 when done, 1 if it failed, 2 if

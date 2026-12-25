@@ -64,7 +64,7 @@ impl Store {
             log.reverse();
         }
         std::fs::write(node.join("log"), log.concat()).unwrap();
-        App::run(Options { home: home.into(), keys: home.join("keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None }).await.unwrap()
+        App::run(Options { home: home.into(), keys: home.join("keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, as_runner: false }).await.unwrap()
     }
 }
 
@@ -170,4 +170,25 @@ async fn who_may_is_judged_by_what_they_had_seen() {
     tickets.sort_by(|x, y| x.0.title.cmp(&y.0.title));
     assert_eq!(tickets.iter().map(|(t, _)| (t.title.clone(), t.status.as_str())).collect::<Vec<_>>(), want);
     assert!(tickets.iter().all(|(t, _)| t.assignee == Some(b.key())));
+}
+
+/// A parent is another machine, which may come later or never: it says where a ticket belongs, and
+/// no more
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_parent_is_kept_as_it_was_written_and_never_costs_a_ticket() {
+    let me = Who::new(1);
+    let mut s = Store::default();
+    let p = s.write(&me, None, &[], "kind project\nname p\nnonce 1\n");
+    let top = s.write(&me, None, &[], &format!("kind ticket\nproject {p}\ntitle a\nnonce 1\n\n"));
+    let gone = "ab".repeat(32);
+    s.write(&me, None, &[], &format!("kind ticket\nproject {p}\nparent {top}\ntitle b\nnonce 1\n\nparent {gone}"));
+    s.write(&me, None, &[], &format!("kind ticket\nproject {p}\nparent {gone}\ntitle c\nnonce 1\n\n"));
+    s.write(&me, None, &[], &format!("kind ticket\nproject {p}\nparent a ticket\ntitle d\nnonce 1\n\n"));
+    // what follows a ticket doesn't move it
+    s.write(&me, Some(&top), &[&top], &format!("kind comment\nproject {p}\nparent {gone}\n\nhello"));
+
+    let (_, mut tickets) = read(&s, &p).await;
+    tickets.sort_by(|x, y| x.0.title.cmp(&y.0.title));
+    let parents: Vec<(&str, Option<&str>)> = tickets.iter().map(|(t, _)| (t.title.as_str(), t.parent.as_deref())).collect();
+    assert_eq!(parents, [("a", None), ("b", Some(top.as_str())), ("c", Some(gone.as_str())), ("d", None)]);
 }

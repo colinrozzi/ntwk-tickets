@@ -32,6 +32,9 @@ struct Args {
     project: Option<String>,
     status: Option<String>,
     assignee: Option<String>,
+    parent: Option<String>,
+    /// signed by this machine's runner
+    as_runner: bool,
     /// the command's arguments
     words: Vec<String>,
 }
@@ -45,7 +48,7 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
         "comment" => 1,
         _ => usize::MAX,
     };
-    let mut a = Args { json: false, timeout: DEFAULT_TIMEOUT, project: None, status: None, assignee: None, words: Vec::new() };
+    let mut a = Args { json: false, timeout: DEFAULT_TIMEOUT, project: None, status: None, assignee: None, parent: None, as_runner: false, words: Vec::new() };
     let mut it = args.iter();
     let mut options = true;
     while let Some(&arg) = it.next() {
@@ -61,6 +64,12 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             "--project" if command == "ls" => a.project = Some(value()?),
             "--status" if command == "ls" => a.status = Some(value()?),
             "--assignee" if command == "ls" => a.assignee = Some(value()?),
+            "--parent" if matches!(command, "ls" | "new") => a.parent = Some(value()?),
+            // what an agent says and links. Status and assignee are a person's to set
+            "--as" if matches!(command, "comment" | "link") => match value()?.as_str() {
+                "runner" => a.as_runner = true,
+                who => return Err(format!("--as is runner, not {who}")),
+            },
             "--timeout" => {
                 let v = value()?;
                 a.timeout = v.parse().ok().filter(|n| *n > 0).map(Duration::from_secs).ok_or(format!("--timeout is a number of seconds, not {v}"))?;
@@ -131,7 +140,9 @@ enum Answer {
 }
 
 async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<(), Failed> {
-    let app = App::run_spare(Options::new(home().join("cli"), UNLISTED.to_string()), false, &home().join("spare"), false).await?;
+    let mut opts = Options::new(home().join("cli"), UNLISTED.to_string());
+    opts.as_runner = args.as_runner;
+    let app = App::run_spare(opts, false, &home().join("spare"), false).await?;
     let now = |what: &str| *waiting.borrow_mut() = what.to_string();
     let words: Vec<&str> = args.words.iter().map(|w| w.as_str()).collect();
     if command == "me" {
@@ -193,7 +204,12 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
             let projects = app.projects().await?;
             let p = find_project(&projects, name)?;
             others_up(&app, &p.id, &p.name).await?;
-            let id = app.open(&p.id, title, &body.join(" ")).await?;
+            let tickets = app.tickets().await?;
+            let parent = args.parent.as_deref().map(|t| find_ticket(&tickets, t)).transpose()?;
+            if let Some(t) = parent.filter(|t| t.project_id != p.id) {
+                return Err(format!("{} is in {}, and a ticket's parent is in its own project", t.name, line(&t.project)).into());
+            }
+            let id = app.open_under(&p.id, title, &body.join(" "), parent.map_or("", |t| &t.id)).await?;
             (p.id.clone(), Some(id.clone()), Answer::Ticket(id))
         }
         (_, [name, rest @ ..]) => {
@@ -322,14 +338,25 @@ async fn ls(app: &App, args: &Args) -> Result<(), String> {
         Some(k) => return Err(format!("{k} isn't a key, or the start of one")),
     };
     let mut tickets = app.tickets().await?;
+    let parent = args.parent.as_deref().map(|p| find_ticket(&tickets, p).cloned()).transpose()?;
     tickets.retain(|t| {
-        project.is_none_or(|p| p.id == t.project_id)
+        parent.as_ref().is_none_or(|p| child_of(t, p))
+            && project.is_none_or(|p| p.id == t.project_id)
             && args.status.as_ref().is_none_or(|s| *s == t.status)
             && assignee.as_ref().is_none_or(|k| t.assignee.as_ref().is_some_and(|a| a.starts_with(k)))
     });
+    sort(&mut tickets);
+    print(args.json, &tickets, || tickets.iter().for_each(print_ticket))
+}
+
+fn sort(tickets: &mut [Ticket]) {
     let rank = |t: &Ticket| STATUSES.iter().position(|s| *s == t.status);
     tickets.sort_by(|a, b| (&a.project, rank(a), &a.id).cmp(&(&b.project, rank(b), &b.id)));
-    print(args.json, &tickets, || tickets.iter().for_each(print_ticket))
+}
+
+/// Whether a ticket is part of this one: it says so, and they're of one project
+fn child_of(t: &Ticket, parent: &Ticket) -> bool {
+    t.parent.as_ref() == Some(&parent.id) && t.project_id == parent.project_id
 }
 
 /// A ticket, with what happened to it
@@ -337,19 +364,34 @@ async fn ls(app: &App, args: &Args) -> Result<(), String> {
 struct Whole {
     #[serde(flatten)]
     ticket: Ticket,
+    /// the tickets that are part of it
+    children: Vec<Ticket>,
     changes: Vec<Change>,
 }
 
 async fn show(app: &App, name: &str, json: bool) -> Result<(), String> {
-    let tickets = app.tickets().await?;
+    let mut tickets = app.tickets().await?;
     let (ticket, changes) = app.ticket(&find_ticket(&tickets, name)?.id).await?.ok_or("the ticket is gone")?;
-    let whole = Whole { ticket, changes };
+    let parent = tickets.iter().find(|p| child_of(&ticket, p)).cloned();
+    tickets.retain(|t| child_of(t, &ticket));
+    sort(&mut tickets);
+    let whole = Whole { ticket, children: tickets, changes };
     print(json, &whole, || {
         let t = &whole.ticket;
         println!("{}  {}", t.name, line(&t.title));
         println!("{} in {}, by {}, {}", t.status, line(&t.project), who(&t.reporter), t.assignee.as_deref().map_or("for no one".to_string(), |a| format!("for {}", who(a))));
+        if let Some(p) = &parent {
+            println!("part of {}  {}", p.name, line(&p.title));
+        }
         if !t.body.is_empty() {
             println!("\n{}", plain(&t.body));
+        }
+        if !whole.children.is_empty() {
+            println!("\nits parts:");
+            for c in &whole.children {
+                print!("  ");
+                print_ticket(c);
+            }
         }
         for c in &whole.changes {
             let by = who(&c.author);
@@ -380,6 +422,9 @@ mod tests {
         assert_eq!(words(&parse("comment", &["t-123456", "--", "--json is broken"]).unwrap()), ["t-123456", "--json is broken"]);
         let a = parse("ls", &["--project", "p", "--status", "done", "--assignee", "me"]).unwrap();
         assert_eq!((a.project.as_deref(), a.status.as_deref(), a.assignee.as_deref()), (Some("p"), Some("done"), Some("me")));
+        let a = parse("comment", &["--as", "runner", "t-123456", "it's", "--as", "it was"]).unwrap();
+        assert_eq!((a.as_runner, words(&a)), (true, vec!["t-123456", "it's", "--as", "it was"]));
+        assert_eq!(parse("new", &["--parent", "t-123456", "p", "title"]).unwrap().parent.as_deref(), Some("t-123456"));
     }
 
     #[test]
@@ -399,6 +444,9 @@ mod tests {
             ("comment", vec!["t-123456"]),
             ("link", vec!["t-123456", "a", "b"]),
             ("status", vec!["t-123456", "done", "--timeout", "0"]),
+            ("status", vec!["--as", "runner", "t-123456", "done"]),
+            ("comment", vec!["--as", "me", "t-123456", "hi"]),
+            ("show", vec!["--parent", "t-123456", "t-654321"]),
         ] {
             assert!(parse(command, &args).is_err(), "{command} {args:?}");
         }

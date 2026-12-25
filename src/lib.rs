@@ -44,6 +44,8 @@ pub struct Ticket {
     /// what its project goes by here
     pub project: String,
     pub project_id: String,
+    /// the ticket it's part of, by id
+    pub parent: Option<String>,
     pub title: String,
     pub body: String,
     /// who opened it: a key
@@ -89,12 +91,15 @@ pub struct Options {
     pub sync: String,
     /// where the cores on this machine list themselves (none: not listed, and finding no one)
     pub peers_dir: Option<PathBuf>,
+    /// to sign its comments and links as this machine's runner (whose key, `ntwk-runner`, is among
+    /// yours), for one of its agents; whatever else it writes is yours
+    pub as_runner: bool,
 }
 
 impl Options {
     /// Your keys, listed in [`default_peers_dir`]
     pub fn new(home: impl Into<PathBuf>, sync: String) -> Self {
-        Options { home: home.into(), keys: ntwk_host::default_keys(), sync, peers_dir: Some(default_peers_dir()) }
+        Options { home: home.into(), keys: ntwk_host::default_keys(), sync, peers_dir: Some(default_peers_dir()), as_runner: false }
     }
 }
 
@@ -152,6 +157,7 @@ pub struct App {
     runtime: runtime::Runtime,
     root: ActorHandle,
     key: String,
+    as_runner: bool,
     sync: String,
     _discovery: ntwk_syncer::Discovery,
     _looking: Option<Task>,
@@ -186,6 +192,10 @@ impl App {
     }
 
     async fn run_locked(opts: Options, lock: File, logs: bool) -> Result<App, String> {
+        // asking for a key makes it, and a new one would be no runner's
+        if opts.as_runner && !opts.keys.join("ntwk-runner.key").exists() {
+            return Err(format!("no runner's key here: a runner makes one, {}", opts.keys.join("ntwk-runner.key").display()));
+        }
         let home = std::fs::canonicalize({
             std::fs::create_dir_all(&opts.home).map_err(|e| format!("{}: {e}", opts.home.display()))?;
             &opts.home
@@ -193,8 +203,9 @@ impl App {
         .map_err(|e| e.to_string())?;
         let listen = vec![opts.sync.clone()];
         let runtime = runtime::start(&home, &opts.keys, listen.clone(), logs)?;
-        let root = runtime.spawn_root(&home, listen).await?;
-        runtime::call(&root, "ntwk:tickets/app.setup", vec![s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST)]).await?;
+        let root = runtime.spawn_root(&home, listen, opts.as_runner).await?;
+        let setup = if opts.as_runner { "ntwk:tickets/app.setup-as-runner" } else { "ntwk:tickets/app.setup" };
+        runtime::call(&root, setup, vec![s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST)]).await?;
         let unlisted = opts.sync.ends_with(":0");
         let list_in = if unlisted { None } else { opts.peers_dir.clone() };
         let discovery = ntwk_syncer::discover(root.clone(), "ntwk:tickets/peers", opts.sync.clone(), list_in)?;
@@ -212,7 +223,7 @@ impl App {
             }
             None => None,
         };
-        let mut app = App { runtime, root, key: String::new(), sync: opts.sync, _discovery: discovery, _looking: looking, _lock: lock };
+        let mut app = App { runtime, root, key: String::new(), as_runner: opts.as_runner, sync: opts.sync, _discovery: discovery, _looking: looking, _lock: lock };
         app.key = text(app.call("me", vec![]).await?);
         Ok(app)
     }
@@ -274,6 +285,7 @@ impl App {
                     id: string(field(t, "id")),
                     project: projects.iter().find(|p| p.id == project_id).map(|p| p.name.clone()).unwrap_or_else(|| project_id.clone()),
                     project_id,
+                    parent: Some(string(field(t, "parent"))).filter(|p| !p.is_empty()),
                     title: string(field(t, "title")),
                     body: string(field(t, "body")),
                     reporter: string(field(t, "reporter")),
@@ -335,7 +347,12 @@ impl App {
 
     /// Open a ticket: its id
     pub async fn open(&self, project: &str, title: &str, body: &str) -> Result<String, String> {
-        self.call("open", vec![s(project), s(title), s(body)]).await.map(text)
+        self.open_under(project, title, body, "").await
+    }
+
+    /// The same, as part of another ticket of the project (its id; empty: of none)
+    pub async fn open_under(&self, project: &str, title: &str, body: &str, parent: &str) -> Result<String, String> {
+        self.call("open", vec![s(project), s(title), s(body), s(parent)]).await.map(text)
     }
 
     /// One of [`STATUSES`]
@@ -349,11 +366,11 @@ impl App {
     }
 
     pub async fn comment(&self, ticket: &str, said: &str) -> Result<String, String> {
-        self.call("comment", vec![s(ticket), s(said)]).await.map(text)
+        self.call("comment", vec![s(ticket), s(said), Value::Bool(self.as_runner)]).await.map(text)
     }
 
     pub async fn link(&self, ticket: &str, to: &str) -> Result<String, String> {
-        self.call("link", vec![s(ticket), s(to)]).await.map(text)
+        self.call("link", vec![s(ticket), s(to), Value::Bool(self.as_runner)]).await.map(text)
     }
 
     /// Join a project I was added to, through the key of a member

@@ -12,7 +12,7 @@ struct Peer {
 }
 
 fn options(home: &Path, keys: &Path) -> Options {
-    Options { home: home.to_path_buf(), keys: keys.to_path_buf(), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None }
+    Options { home: home.to_path_buf(), keys: keys.to_path_buf(), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, as_runner: false }
 }
 
 /// An app, its keys in `keys`, listed nowhere

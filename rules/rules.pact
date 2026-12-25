@@ -9,7 +9,9 @@
 //   kind add\nkey <key>\n                                   a member adds a member
 //   kind remove\nkey <key>\n                                a member removes a member
 //
-//   kind ticket\nproject <id>\ntitle <title>\nnonce <n>\n\n<body>   a ticket's genesis, by a member
+//   kind ticket\nproject <id>\n[parent <id>\n]title <title>\nnonce <n>\n\n<body>   a ticket's genesis, by a
+//                                                          member; <parent>: the ticket of the
+//                                                          same project it's part of
 //   kind status\nproject <id>\nstatus <status>\n            open, in-progress, done or closed: by its
 //                                                          reporter or its assignee
 //   kind assign\nproject <id>\nkey <key>\n                  who does it: by the same
@@ -26,7 +28,12 @@
 // same everywhere, whatever order events arrive in: a status by the assignee counts, even if the
 // ticket was given to someone else at the same moment. Comments, links and tickets count if their
 // author was ever a member: a project's and a ticket's events don't follow each other, and what a
-// member said stays when they go.
+// member said stays when they go. A parent isn't judged, as it's another machine and may arrive
+// later: a ticket's children are the ones of its own project that name it.
+//
+// Everything is signed with my key, ntwk-me, but what a runner says for one of its agents (a comment
+// or a link), which is signed with the runner's own, ntwk-runner. It's judged as any key's is, so
+// the runner's must be a member. It syncs as mine: only events are signed with the runner's key.
 //
 // A project and its tickets sync as one scope, the project's id (which is why each of a ticket's
 // events names it): with the nodes of its members (whose node key is their author key, ntwk-me),
@@ -46,6 +53,8 @@ record ticket {
     id: string,
     // its project's id
     project: string,
+    // the ticket it's part of, by id, or "" for none
+    parent: string,
     title: string,
     body: string,
     // who opened it
@@ -157,11 +166,13 @@ exports {
     ntwk:tickets/rules.start: func(name: string, members: list<string>) -> result<string, string>,
     ntwk:tickets/rules.add: func(project: string, key: string) -> result<string, string>,
     ntwk:tickets/rules.remove: func(project: string, key: string) -> result<string, string>,
-    ntwk:tickets/rules.open: func(project: string, title: string, body: string) -> result<string, string>,
+    // parent: a ticket of the same project, or ""
+    ntwk:tickets/rules.open: func(project: string, title: string, body: string, parent: string) -> result<string, string>,
     ntwk:tickets/rules.status: func(ticket: string, status: string) -> result<string, string>,
     ntwk:tickets/rules.assign: func(ticket: string, key: string) -> result<string, string>,
-    ntwk:tickets/rules.comment: func(ticket: string, text: string) -> result<string, string>,
-    ntwk:tickets/rules.link: func(ticket: string, ref: string) -> result<string, string>,
+    // as-runner: signed with the key ntwk-runner (if the app was given it), not mine
+    ntwk:tickets/rules.comment: func(ticket: string, text: string, as-runner: bool) -> result<string, string>,
+    ntwk:tickets/rules.link: func(ticket: string, ref: string, as-runner: bool) -> result<string, string>,
 
     // join a project I'm a member of, through a member's key
     ntwk:tickets/rules.join: func(project: string, via: string) -> result<_, string>,

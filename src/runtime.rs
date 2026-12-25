@@ -11,7 +11,7 @@
 //! ```
 //!
 //! and nothing in it reaches further than the root's grant below: the files under `home`, your key
-//! `ntwk-me`, listening where it syncs (and connecting anywhere: peers), and spawning children of
+//! `ntwk-me` (and to write for a runner's agents, its key `ntwk-runner`), listening where it syncs (and connecting anywhere: peers), and spawning children of
 //! the packages built in here, and only those.
 
 use std::path::{Path, PathBuf};
@@ -106,8 +106,12 @@ struct Tcp {
 
 impl Runtime {
     /// Spawn the root actor with the app's grant: `home`'s files, your key, listening on `listen`,
-    /// and spawning children
-    pub async fn spawn_root(&self, home: &Path, listen: Vec<String>) -> Result<ActorHandle, String> {
+    /// and spawning children; and to write for a runner's agents, its key
+    pub async fn spawn_root(&self, home: &Path, listen: Vec<String>, as_runner: bool) -> Result<ActorHandle, String> {
+        let mut keys = vec!["ntwk-me".to_string()];
+        if as_runner {
+            keys.push("ntwk-runner".to_string());
+        }
         let handlers = vec![
             HandlerConfig::unit("self"),
             HandlerConfig::unit("rpc"),
@@ -116,7 +120,7 @@ impl Runtime {
             HandlerConfig::unit("lifecycle"),
             HandlerConfig::unit("runtime"),
             HandlerConfig::new("filesystem", FileSystemHandlerConfig { path: Some(PathBuf::from(home)), new_dir: None, allowed_commands: None }),
-            HandlerConfig::new("keys", Keys { keys: vec!["ntwk-me".to_string()] }),
+            HandlerConfig::new("keys", Keys { keys }),
             HandlerConfig::new("tcp", Tcp { allowed_listen: listen }),
         ];
         let manifest = ManifestConfig {

@@ -71,6 +71,9 @@ exports {
     // where the core syncs (an address), and the manifest its node runs with (ntwk-host's
     // NODE_MANIFEST). Answers the core's id
     ntwk:tickets/app.setup: func(home: string, sync: string, node-manifest: string) -> result<string, string>,
+    // the same, for an app that also writes for a runner's agents: its core gets the key ntwk-runner
+    // too, which its host has to have granted
+    ntwk:tickets/app.setup-as-runner: func(home: string, sync: string, node-manifest: string) -> result<string, string>,
     // the core running now (a restart makes a new one)
     ntwk:tickets/app.core: func() -> result<string, string>,
 

@@ -53,6 +53,8 @@ struct State {
     node_manifest: String,
     home: String,
     sync: String,
+    /// its core signs for a runner's agents too
+    as_runner: bool,
     node: String,
     core: String,
     /// children this actor stopped itself: their end isn't a failure
@@ -138,8 +140,9 @@ fn start_node() -> Result<(), String> {
 }
 
 fn start_core() -> Result<String, String> {
-    let (node, sync) = STATE.with(|st| (st.node.clone(), st.sync.clone()));
-    let id = spawn(CORE_MANIFEST.replace("{listen}", &sync))?;
+    let (node, sync, as_runner) = STATE.with(|st| (st.node.clone(), st.sync.clone(), st.as_runner));
+    let keys = if as_runner { "\"ntwk-me\", \"ntwk-runner\"" } else { "\"ntwk-me\"" };
+    let id = spawn(CORE_MANIFEST.replace("{listen}", &sync).replace("{keys}", keys))?;
     STATE.with_mut(|st| st.core = id.clone());
     let key = call(&id, "ntwk:tickets/peers.setup", vec![s(&node), s(&sync)])?;
     Ok(match key {
@@ -184,8 +187,17 @@ fn init(_config: Value) -> Value {
 
 #[export(name = "ntwk:tickets/app.setup")]
 fn setup(home: String, sync: String, node_manifest: String) -> Value {
+    set_up(home, sync, node_manifest, false)
+}
+
+#[export(name = "ntwk:tickets/app.setup-as-runner")]
+fn setup_as_runner(home: String, sync: String, node_manifest: String) -> Value {
+    set_up(home, sync, node_manifest, true)
+}
+
+fn set_up(home: String, sync: String, node_manifest: String, as_runner: bool) -> Value {
     let r = (|| {
-        STATE.set(State { node_manifest, home, sync, node: String::new(), core: String::new(), stopping: Vec::new(), restarts: 0 });
+        STATE.set(State { node_manifest, home, sync, as_runner, node: String::new(), core: String::new(), stopping: Vec::new(), restarts: 0 });
         start_node()?;
         start_core()?;
         Ok(Value::String(get(|st| st.core.clone())))
