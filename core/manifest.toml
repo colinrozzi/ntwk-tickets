@@ -1,0 +1,30 @@
+# What the tickets core runs with (the composed build/tickets-core.wasm, built into the runtime as
+# `tickets-core`). Fill in {listen}: where it syncs with other tickets cores.
+name = "tickets-core"
+version = "0.1.0"
+package = "tickets-core"
+
+[[handler]]
+type = "self"
+
+# to call its node
+[[handler]]
+type = "rpc"
+
+# its sync connections: it listens here, and connects to peers
+[[handler]]
+type = "tcp"
+allowed_listen = ["{listen}"]
+
+# your key: it signs as you, and proves itself with it
+[[handler]]
+type = "keys"
+keys = ["ntwk-me"]
+
+# nonces
+[[handler]]
+type = "random"
+
+# its node's watch
+[[handler]]
+type = "message-server"

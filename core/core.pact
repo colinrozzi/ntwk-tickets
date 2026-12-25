@@ -1,0 +1,175 @@
+// The tickets core: one actor, this entry composed with tickets-rules (projects and tickets),
+// ntwk-sync (the protocol) and ntwk-client (the node). The entry owns the actor's surface: the
+// interface front ends call (ntwk:tickets/core), the one its host calls (ntwk:tickets/peers), and
+// Theater's callbacks for its sync connections and its node's watch.
+
+record channel-accept {
+    accepted: bool,
+    message: option<list<u8>>,
+}
+
+// tickets-rules' (rules/rules.pact)
+record project {
+    id: string,
+    name: string,
+    author: string,
+    members: list<string>,
+    tickets: u32,
+    // false while it's being joined and its genesis hasn't arrived
+    here: bool,
+}
+
+record ticket {
+    id: string,
+    // its project's id
+    project: string,
+    title: string,
+    body: string,
+    // who opened it
+    reporter: string,
+    // a key, or "" for no one
+    assignee: string,
+    // open, in-progress, done or closed
+    status: string,
+    comments: u32,
+    links: u32,
+}
+
+// what happened to a ticket after it was opened
+record change {
+    id: string,
+    author: string,
+    // status, assign, comment or link
+    kind: string,
+    // the status, the assignee's key, what was said, or what it links to
+    text: string,
+    parents: list<string>,
+    depth: u32,
+}
+
+record stored-event {
+    id: string,
+    scopes: list<string>,
+}
+
+record noted {
+    // the new events, for ntwk-sync to push
+    events: list<stored-event>,
+    // the sync policy changed (a project arrived, or its members changed): ntwk-sync should refresh
+    policy: bool,
+}
+
+// ntwk-sync's (../ntwk/sync/package/sync.pact)
+record send {
+    conn: string,
+    data: list<u8>,
+}
+
+record close {
+    conn: string,
+    why: string,
+}
+
+record out {
+    send: list<send>,
+    close: list<close>,
+}
+
+record peer {
+    conn: string,
+    // its key, once it proved it
+    key: option<string>,
+    initiator: bool,
+    // the scopes active on the connection
+    scopes: list<string>,
+}
+
+// a peer, for its host: its key ("" until it has proved it), and the projects syncing with it
+record connected {
+    key: string,
+    projects: list<string>,
+}
+
+imports {
+    theater:simple/self {
+        log: func(msg: string),
+        self: func() -> string,
+    }
+    theater:simple/tcp {
+        connect: func(address: string) -> result<string, string>,
+        listen: func(address: string) -> result<string, string>,
+        activate: func(connection-id: string) -> result<_, string>,
+        set-active: func(connection-id: string, mode: string) -> result<_, string>,
+        send: func(connection-id: string, data: list<u8>) -> result<u64, string>,
+        close: func(connection-id: string) -> result<_, string>,
+    }
+    theater:simple/message-server-host {
+        register: func() -> result<_, string>,
+    }
+    ntwk:tickets/rules {
+        setup: func(node: string, watcher: string) -> result<string, string>,
+        me: func() -> string,
+        projects: func() -> list<project>,
+        tickets: func() -> list<ticket>,
+        changes: func(ticket: string) -> result<list<change>, string>,
+        start: func(name: string, members: list<string>) -> result<string, string>,
+        add: func(project: string, key: string) -> result<string, string>,
+        remove: func(project: string, key: string) -> result<string, string>,
+        open: func(project: string, title: string, body: string) -> result<string, string>,
+        status: func(ticket: string, status: string) -> result<string, string>,
+        assign: func(ticket: string, key: string) -> result<string, string>,
+        comment: func(ticket: string, text: string) -> result<string, string>,
+        link: func(ticket: string, ref: string) -> result<string, string>,
+        join: func(project: string, via: string) -> result<_, string>,
+        noted: func(message: list<u8>) -> noted,
+        held: func(id: string) -> bool,
+        shared: func(key: string) -> list<string>,
+    }
+    ntwk:sync/protocol {
+        open: func(conn: string, initiator: bool) -> out,
+        closed: func(conn: string) -> bool,
+        receive: func(conn: string, data: list<u8>) -> out,
+        stored: func(events: list<stored-event>) -> out,
+        refresh: func() -> out,
+        peers: func() -> list<peer>,
+    }
+}
+
+exports {
+    theater:simple/actor.init: func(config: value) -> result<_, string>,
+
+    // for front ends: see rules.pact
+    ntwk:tickets/core.me: func() -> result<string, string>,
+    ntwk:tickets/core.projects: func() -> result<list<project>, string>,
+    ntwk:tickets/core.tickets: func() -> result<list<ticket>, string>,
+    ntwk:tickets/core.changes: func(ticket: string) -> result<list<change>, string>,
+    ntwk:tickets/core.start: func(name: string, members: list<string>) -> result<string, string>,
+    ntwk:tickets/core.add: func(project: string, key: string) -> result<string, string>,
+    ntwk:tickets/core.remove: func(project: string, key: string) -> result<string, string>,
+    ntwk:tickets/core.open: func(project: string, title: string, body: string) -> result<string, string>,
+    ntwk:tickets/core.status: func(ticket: string, status: string) -> result<string, string>,
+    ntwk:tickets/core.assign: func(ticket: string, key: string) -> result<string, string>,
+    ntwk:tickets/core.comment: func(ticket: string, text: string) -> result<string, string>,
+    ntwk:tickets/core.link: func(ticket: string, ref: string) -> result<string, string>,
+    ntwk:tickets/core.join: func(project: string, via: string) -> result<_, string>,
+    // whether a peer (with this key, or any if it's "") holds this event of a project: ask until so
+    ntwk:tickets/core.reached: func(project: string, id: string, key: string) -> result<bool, string>,
+
+    // for its host: once, the node and where to listen for peers (answers my key); then peers
+    ntwk:tickets/peers.setup: func(node: string, listen: string) -> result<string, string>,
+    ntwk:tickets/peers.add-peer: func(address: string) -> result<_, string>,
+    ntwk:tickets/peers.tick: func() -> result<_, string>,
+    ntwk:tickets/peers.connected: func() -> result<list<connected>, string>,
+    ntwk:tickets/peers.status: func() -> result<string, string>,
+
+    theater:simple/tcp-client.handle-connection: func(connection-id: string) -> result<_, string>,
+    theater:simple/tcp-client.handle-connection-transfer: func(connection-id: string) -> result<_, string>,
+    theater:simple/tcp-client.on-data: func(connection-id: string, data: list<u8>) -> result<_, string>,
+    theater:simple/tcp-client.on-close: func(connection-id: string, reason: string) -> result<_, string>,
+
+    theater:simple/message-server-client.handle-send: func(message: list<u8>) -> result<_, string>,
+    theater:simple/message-server-client.handle-request: func(request-id: string, message: list<u8>) -> result<option<list<u8>>, string>,
+    theater:simple/message-server-client.handle-channel-open: func(channel-id: string, message: list<u8>) -> result<channel-accept, string>,
+    theater:simple/message-server-client.handle-channel-message: func(channel-id: string, message: list<u8>) -> result<_, string>,
+    theater:simple/message-server-client.handle-channel-close: func(channel-id: string) -> result<_, string>,
+}
