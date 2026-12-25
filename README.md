@@ -194,7 +194,8 @@ that under the event's whole id there's nothing, and a peer that has the event s
 
 `nix build .#app` has the app without its host, for a keeper to run: `tickets-app.wasm`, the root; the
 packages it spawns, `tickets-core.wasm` and `ntwk-node.wasm`, by name; and `ntwk-node.toml`. What a host
-of it does is what `ntwk-tickets keep` does, in the same home, so only one of them runs at a time:
+of it does is what `ntwk-tickets keep` does, in the same home, so only one of them runs at a time
+([examples/keep.toml](examples/keep.toml) is a keeper's entry for it):
 
 - grant it `self`, `rpc`, `message-server`, `random`, `lifecycle`, `runtime` (children, built-in only),
   `filesystem` (its home), `keys` (`ntwk-me`) and `tcp` (listening where it syncs);

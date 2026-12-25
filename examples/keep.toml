@@ -1,0 +1,38 @@
+# For a keeper's list: what `ntwk-tickets keep` does, in the same home, so only one of them runs at a
+# time. The package is this flake's: put it where this says with
+#   nix build <this repo>#app -o ~/.local/share/keeper/packages/tickets
+
+[app.tickets]
+package = "~/.local/share/keeper/packages/tickets/tickets-app.wasm"
+spawns = ["ntwk-node", "tickets-core"]
+home = "~/.local/share/ntwk-tickets/keep"
+[app.tickets.setup]
+call = "ntwk:tickets/app.setup"
+args = ["{home}", "{sync}", { file = "ntwk-node.toml" }]
+[app.tickets.peers]
+interface = "ntwk:tickets/peers"
+folder = "tickets"
+[app.tickets.permission_policy.runtime]
+type = "restrict"
+config = { children = true, built_in_only = true }
+[[app.tickets.handler]]
+type = "self"
+[[app.tickets.handler]]
+type = "rpc"
+[[app.tickets.handler]]
+type = "message-server"
+[[app.tickets.handler]]
+type = "random"
+[[app.tickets.handler]]
+type = "lifecycle"
+[[app.tickets.handler]]
+type = "runtime"
+[[app.tickets.handler]]
+type = "filesystem"
+path = "{home}"
+[[app.tickets.handler]]
+type = "keys"
+keys = ["ntwk-me"]
+[[app.tickets.handler]]
+type = "tcp"
+allowed_listen = ["{sync}"]
