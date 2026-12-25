@@ -1,0 +1,173 @@
+//! What counts, whoever wrote it: stores of events signed here, as a node that doesn't refuse what
+//! ntwk-tickets does could write them, read by an app on its own.
+
+use std::path::Path;
+use std::time::Duration;
+
+use ed25519_dalek::{Signer, SigningKey};
+use ntwk_tickets::{App, Change, Options, Ticket};
+use sha2::{Digest, Sha256};
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+struct Who(SigningKey);
+
+impl Who {
+    fn new(seed: u8) -> Who {
+        Who(SigningKey::from_bytes(&[seed; 32]))
+    }
+
+    fn key(&self) -> String {
+        hex(self.0.verifying_key().as_bytes())
+    }
+}
+
+struct Event {
+    id: String,
+    log: String,
+    file: Vec<u8>,
+}
+
+/// The events of a store, in the order written
+#[derive(Default)]
+struct Store(Vec<Event>);
+
+impl Store {
+    /// Write an event: answers its id
+    fn write(&mut self, who: &Who, sm: Option<&str>, parents: &[&str], body: &str) -> String {
+        let mut text = format!("ntwk 1\nauthor {}\n", who.key());
+        if let Some(sm) = sm {
+            text += &format!("sm {sm}\n");
+        }
+        for p in parents {
+            text += &format!("parent {p}\n");
+        }
+        text += &format!("body {}\n{body}", body.len());
+        let id = hex(&Sha256::digest(&text));
+        let mut file = who.0.sign(id.as_bytes()).to_bytes().to_vec();
+        file.extend(text.as_bytes());
+        let after = if parents.is_empty() { "-".to_string() } else { parents.join(",") };
+        self.0.push(Event { id: id.clone(), log: format!("{id} {} {} {after}\n", sm.unwrap_or("-"), who.key()), file });
+        id
+    }
+
+    async fn read(&self, home: &Path, backwards: bool) -> App {
+        let node = home.join("node");
+        std::fs::create_dir_all(node.join("events")).unwrap();
+        for e in &self.0 {
+            std::fs::write(node.join("events").join(&e.id), &e.file).unwrap();
+        }
+        let mut log: Vec<&str> = self.0.iter().map(|e| e.log.as_str()).collect();
+        if backwards {
+            log.reverse();
+        }
+        std::fs::write(node.join("log"), log.concat()).unwrap();
+        App::run(Options { home: home.into(), keys: home.join("keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None }).await.unwrap()
+    }
+}
+
+/// What an app makes of these events, once it has read them all: the same in either order
+async fn read(store: &Store, project: &str) -> (Vec<String>, Vec<(Ticket, Vec<Change>)>) {
+    let mut both = Vec::new();
+    for backwards in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let app = store.read(home.path(), backwards).await;
+        let mut last = None;
+        for _ in 0..100 {
+            let members = app.projects().await.unwrap().into_iter().find(|p| p.id == project).map(|p| p.members).unwrap_or_default();
+            let mut all = Vec::new();
+            for t in app.tickets().await.unwrap() {
+                all.push(app.ticket(&t.id).await.unwrap().unwrap());
+            }
+            let now = Some((members, all));
+            if now == last && !last.as_ref().unwrap().0.is_empty() {
+                break;
+            }
+            last = now;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        both.push(last.unwrap());
+    }
+    assert_eq!(both[0], both[1], "whatever order they came in");
+    both.pop().unwrap()
+}
+
+fn texts(c: &[Change]) -> Vec<&str> {
+    c.iter().map(|c| c.text.as_str()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_its_author_might_not_write_does_not_count() {
+    let (me, member, outsider) = (Who::new(1), Who::new(2), Who::new(3));
+    let mut s = Store::default();
+    let p = s.write(&me, None, &[], &format!("kind project\nname p\nmember {}\nnonce 1\n", member.key()));
+    let q = s.write(&me, None, &[], "kind project\nname q\nnonce 1\n");
+    s.write(&outsider, Some(&p), &[&p], &format!("kind add\nkey {}\n", outsider.key()));
+    s.write(&outsider, None, &[], &format!("kind ticket\nproject {p}\ntitle spam\nnonce 1\n\n"));
+
+    let t = s.write(&me, None, &[], &format!("kind ticket\nproject {p}\ntitle t\nnonce 1\n\nbody"));
+    let on = |e: &str| format!("{e}\nproject {p}\n");
+    let c = s.write(&member, Some(&t), &[&t], &format!("{}\nfine", on("kind comment")));
+    // a member who's neither its reporter nor its assignee, and takes it for themselves
+    let x = s.write(&member, Some(&t), &[&c], &format!("{}status closed\n", on("kind status")));
+    let x = s.write(&member, Some(&t), &[&x], &format!("{}key {}\n", on("kind assign"), member.key()));
+    let x = s.write(&member, Some(&t), &[&x], &format!("{}status done\n", on("kind status")));
+    // no member
+    let x = s.write(&outsider, Some(&t), &[&x], &format!("{}\nbuy now", on("kind comment")));
+    // no such status; another project's; and one that says it follows nothing
+    let x = s.write(&me, Some(&t), &[&x], &format!("{}status finished\n", on("kind status")));
+    s.write(&me, Some(&t), &[&x], &format!("kind comment\nproject {q}\n\nelsewhere"));
+    s.write(&member, Some(&t), &[], &format!("{}\nout of the blue", on("kind comment")));
+
+    let (members, tickets) = read(&s, &p).await;
+    let mut want = vec![me.key(), member.key()];
+    want.sort();
+    assert_eq!(members, want);
+    assert_eq!(tickets.len(), 1, "not the outsider's");
+    let (ticket, changes) = &tickets[0];
+    assert_eq!((ticket.status.as_str(), ticket.assignee.as_ref(), ticket.comments), ("open", None, 2));
+    let mut said = texts(changes);
+    said.sort();
+    assert_eq!(said, ["fine", "out of the blue"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_may_is_judged_by_what_they_had_seen() {
+    let (me, a, b) = (Who::new(1), Who::new(2), Who::new(3));
+    let mut s = Store::default();
+    let p = s.write(&me, None, &[], &format!("kind project\nname p\nmember {}\nmember {}\nnonce 1\n", a.key(), b.key()));
+    // I remove a, as a adds c: both had the right to, so both count
+    let c = Who::new(4);
+    let out = s.write(&me, Some(&p), &[&p], &format!("kind remove\nkey {}\n", a.key()));
+    s.write(&a, Some(&p), &[&p], &format!("kind add\nkey {}\n", c.key()));
+    // but a, who has seen it, may do nothing more
+    s.write(&a, Some(&p), &[&out], &format!("kind remove\nkey {}\n", b.key()));
+
+    // many of the same, as which of two concurrent events is first is by their ids
+    let mut want = Vec::new();
+    for n in 0..6 {
+        let on = |e: &str| format!("{e}\nproject {p}\n");
+        let t = s.write(&me, None, &[], &format!("kind ticket\nproject {p}\ntitle {n}\nnonce {n}\n\n"));
+        let mine = s.write(&me, Some(&t), &[&t], &format!("{}key {}\n", on("kind assign"), a.key()));
+        // it goes from a to b, as a sets its status
+        let to_b = s.write(&me, Some(&t), &[&mine], &format!("{}key {}\n", on("kind assign"), b.key()));
+        let by_a = s.write(&a, Some(&t), &[&mine], &format!("{}status in-progress\n", on("kind status")));
+        // after which it isn't a's
+        let late = s.write(&a, Some(&t), &[&to_b, &by_a], &format!("{}status closed\n", on("kind status")));
+        if n % 2 == 0 {
+            want.push((n.to_string(), "in-progress"));
+        } else {
+            s.write(&b, Some(&t), &[&late], &format!("{}status done\n", on("kind status")));
+            want.push((n.to_string(), "done"));
+        }
+    }
+    let (members, mut tickets) = read(&s, &p).await;
+    let mut left = vec![me.key(), b.key(), c.key()];
+    left.sort();
+    assert_eq!(members, left);
+    tickets.sort_by(|x, y| x.0.title.cmp(&y.0.title));
+    assert_eq!(tickets.iter().map(|(t, _)| (t.title.clone(), t.status.as_str())).collect::<Vec<_>>(), want);
+    assert!(tickets.iter().all(|(t, _)| t.assignee == Some(b.key())));
+}

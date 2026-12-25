@@ -1,0 +1,229 @@
+//! The app, between hosts: each a runtime with the root actor, and its node and core as children,
+//! syncing over loopback.
+
+use std::path::Path;
+use std::time::Duration;
+
+use ntwk_tickets::{App, Change, Options, Ticket};
+
+struct Peer {
+    core: App,
+    home: tempfile::TempDir,
+}
+
+fn options(home: &Path, keys: &Path) -> Options {
+    Options { home: home.to_path_buf(), keys: keys.to_path_buf(), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None }
+}
+
+/// An app, its keys in `keys`, listed nowhere
+async fn peer(keys: &Path) -> Peer {
+    let home = tempfile::tempdir().unwrap();
+    let core = App::run(options(home.path(), keys)).await.unwrap();
+    Peer { core, home }
+}
+
+/// Wait until this answers something (a core being started again doesn't, for a moment)
+async fn until<T, F: std::future::Future<Output = Result<Option<T>, String>>>(what: &str, core: &App, f: impl Fn() -> F) -> T {
+    for _ in 0..300 {
+        if let Ok(Some(x)) = f().await {
+            return x;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("never: {what}\n{:?}\n{:?}", core.status().await, core.tickets().await);
+}
+
+/// Wait until a project is here, with this many members
+async fn project(core: &App, id: &str, members: usize) {
+    until(&format!("project {} with {members} members", &id[..8]), core, || async { Ok(core.projects().await?.into_iter().find(|p| p.here && p.id == id && p.members.len() == members)) }).await;
+}
+
+/// Wait until a ticket has this many changes: it, and them
+async fn ticket(core: &App, id: &str, n: usize) -> (Ticket, Vec<Change>) {
+    until(&format!("ticket {} with {n} changes", &id[..8]), core, || async {
+        Ok(core.ticket(id).await?.filter(|(_, c)| c.len() >= n))
+    })
+    .await
+}
+
+/// A ticket as any node should have it: not what it goes by here
+fn same(t: &(Ticket, Vec<Change>)) -> (Ticket, Vec<Change>) {
+    (Ticket { name: String::new(), project: String::new(), ..t.0.clone() }, t.1.clone())
+}
+
+fn texts(c: &[Change]) -> Vec<&str> {
+    c.iter().map(|c| c.text.as_str()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn my_nodes_agree_on_a_ticket_after_concurrent_changes() {
+    let keys = tempfile::tempdir().unwrap();
+    let (a, b) = tokio::join!(peer(keys.path()), peer(keys.path()));
+    let p = a.core.start("ntwk", &[]).await.unwrap();
+    project(&a.core, &p, 1).await;
+    let t = a.core.open(&p, "Fix it", "It's broken.\n\nBadly.").await.unwrap();
+    let (new, _) = ticket(&a.core, &t, 0).await;
+    assert_eq!((new.status.as_str(), new.title.as_str(), new.body.as_str(), new.project.as_str()), ("open", "Fix it", "It's broken.\n\nBadly.", "ntwk"));
+    assert_eq!((new.reporter.as_str(), new.assignee.as_ref()), (a.core.key(), None));
+    assert_eq!(new.name, format!("t-{}", &t[..6]));
+
+    // apart, each changes it: both statuses follow the ticket, at the same depth
+    b.core.add_peer(a.core.listen()).await.unwrap();
+    ticket(&b.core, &t, 0).await;
+    for round in 0..3 {
+        let n = ticket(&a.core, &t, round * 5).await.1.len();
+        assert_eq!(ticket(&b.core, &t, n).await.1.len(), n);
+        let (said_a, said_b) = (format!("a {round}"), format!("b {round}"));
+        let (w, x, y, z) = tokio::join!(a.core.set_status(&t, "done"), b.core.set_status(&t, "in-progress"), a.core.comment(&t, &said_a), b.core.comment(&t, &said_b));
+        for r in [w, x, y, z] {
+            r.unwrap();
+        }
+        let (on_a, on_b) = (ticket(&a.core, &t, n + 4).await, ticket(&b.core, &t, n + 4).await);
+        assert_eq!(same(&on_a), same(&on_b), "the same, in the same order");
+        let last = on_a.1.iter().rev().find(|c| c.kind == "status").unwrap();
+        assert_eq!(on_a.0.status, last.text, "the last status in that order is the ticket's");
+        assert_eq!(on_a.0.comments, 2 * (round as u32 + 1));
+        // and what comes next follows them all
+        b.core.link(&t, "https://example.com/pr/1").await.unwrap();
+        let after = ticket(&a.core, &t, n + 5).await.1.pop().unwrap();
+        assert_eq!((after.kind.as_str(), after.depth), ("link", on_b.1.iter().map(|c| c.depth).max().unwrap() + 1));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_gets_their_project_and_may_say_but_not_run_its_tickets() {
+    let (mine, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, c) = tokio::join!(peer(mine.path()), peer(theirs.path()));
+    let (shared, private) = (a.core.start("shared", &[]).await.unwrap(), a.core.start("private", &[]).await.unwrap());
+    project(&a.core, &shared, 1).await;
+    project(&a.core, &private, 1).await;
+    let t = a.core.open(&shared, "for both", "").await.unwrap();
+    let secret = a.core.open(&private, "for me", "").await.unwrap();
+    ticket(&a.core, &t, 0).await;
+    ticket(&a.core, &secret, 0).await;
+
+    // a stranger gets nothing
+    c.core.join(&shared, a.core.key()).await.unwrap();
+    c.core.add_peer(a.core.listen()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(c.core.tickets().await.unwrap().is_empty());
+    assert!(a.core.assign(&t, c.core.key()).await.unwrap_err().contains("isn't a member"));
+
+    // a member gets the project, its tickets, and no other
+    a.core.add(&shared, c.core.key()).await.unwrap();
+    project(&c.core, &shared, 2).await;
+    ticket(&c.core, &t, 0).await;
+    c.core.comment(&t, "hello").await.unwrap();
+    c.core.link(&t, "agent/x").await.unwrap();
+    assert_eq!(texts(&ticket(&a.core, &t, 2).await.1), ["hello", "agent/x"]);
+    assert_eq!(c.core.projects().await.unwrap().len(), 1);
+    assert_eq!(c.core.tickets().await.unwrap().len(), 1);
+    assert!(c.core.changes(&secret).await.is_err());
+    let events = std::fs::read_dir(c.home.path().join("node/events")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert!(events.contains(&t) && !events.contains(&secret) && !events.contains(&private), "not even stored");
+
+    // whose status isn't theirs to set, until it's given to them
+    assert!(c.core.set_status(&t, "done").await.unwrap_err().contains("only its reporter"));
+    assert!(c.core.assign(&t, c.core.key()).await.unwrap_err().contains("only its reporter"));
+    a.core.assign(&t, c.core.key()).await.unwrap();
+    ticket(&c.core, &t, 3).await;
+    c.core.set_status(&t, "done").await.unwrap();
+    assert_eq!(ticket(&a.core, &t, 4).await.0.status, "done");
+    // they may open their own, too
+    let own = c.core.open(&shared, "theirs", "").await.unwrap();
+    assert_eq!(ticket(&a.core, &own, 0).await.0.reporter, c.core.key());
+    assert!(a.core.set_status(&own, "closed").await.is_err(), "which is theirs to run");
+
+    // given to me at the moment they set its status: it's judged by what they'd seen, so it counts
+    let (x, y) = tokio::join!(a.core.assign(&t, a.core.key()), c.core.set_status(&t, "closed"));
+    x.unwrap();
+    y.unwrap();
+    let (on_a, on_c) = (ticket(&a.core, &t, 6).await, ticket(&c.core, &t, 6).await);
+    assert_eq!(same(&on_a), same(&on_c));
+    assert_eq!((on_a.0.status.as_str(), on_a.0.assignee.as_deref()), ("closed", Some(a.core.key())));
+
+    // out again: they hear of it, and get and send nothing more, on the connection there was too
+    a.core.remove(&shared, c.core.key()).await.unwrap();
+    project(&c.core, &shared, 1).await;
+    project(&a.core, &shared, 1).await;
+    assert!(c.core.comment(&t, "still here").await.unwrap_err().contains("aren't a member"));
+    a.core.comment(&t, "alone again").await.unwrap();
+    let kept = ticket(&a.core, &t, 7).await;
+    assert_eq!(kept.1[0].text, "hello", "what they said stays");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(c.core.changes(&t).await.unwrap().len(), 6);
+    // the last one can't go
+    assert!(a.core.remove(&shared, a.core.key()).await.unwrap_err().contains("last member"));
+}
+
+/// A node that syncs from nothing stores events as they come, so a ticket's changes may be stored
+/// (and listed again on start) before its genesis, and that before its project's
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_store_with_events_before_their_genesis_shows_every_ticket_whole() {
+    let keys = tempfile::tempdir().unwrap();
+    let a = peer(keys.path()).await;
+    let mut held = Vec::new();
+    for name in ["one", "two"] {
+        let p = a.core.start(name, &["ab".repeat(32)]).await.unwrap();
+        project(&a.core, &p, 2).await;
+        a.core.remove(&p, &"ab".repeat(32)).await.unwrap();
+        project(&a.core, &p, 1).await;
+        for title in ["x", "y"] {
+            let t = a.core.open(&p, title, "body").await.unwrap();
+            ticket(&a.core, &t, 0).await;
+            a.core.set_status(&t, "in-progress").await.unwrap();
+            ticket(&a.core, &t, 1).await;
+            a.core.comment(&t, "said").await.unwrap();
+            held.push(ticket(&a.core, &t, 2).await);
+        }
+    }
+
+    // its node's events, logged the other way round: every genesis after what follows it
+    let from = a.home.path().join("node");
+    let copy = tempfile::tempdir().unwrap();
+    let to = copy.path().join("node");
+    std::fs::create_dir_all(to.join("events")).unwrap();
+    for f in std::fs::read_dir(from.join("events")).unwrap() {
+        let f = f.unwrap();
+        std::fs::copy(f.path(), to.join("events").join(f.file_name())).unwrap();
+    }
+    let log = std::fs::read_to_string(from.join("log")).unwrap();
+    assert_eq!(log.lines().count(), 2 * (2 + 2 * 3));
+    let reversed: String = log.lines().rev().map(|l| format!("{l}\n")).collect();
+    std::fs::write(to.join("log"), reversed).unwrap();
+
+    // on its own, with no one to sync with
+    let alone = App::run(options(copy.path(), keys.path())).await.unwrap();
+    for t in &held {
+        assert_eq!(&ticket(&alone, &t.0.id, 2).await, t);
+    }
+    assert_eq!(alone.projects().await.unwrap(), a.core.projects().await.unwrap());
+}
+
+/// The core stops: the root starts another, which rebuilds the tickets from the node, takes the
+/// same address, and syncs again
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_core_is_started_again() {
+    let keys = tempfile::tempdir().unwrap();
+    let (a, b) = tokio::join!(peer(keys.path()), peer(keys.path()));
+    let p = a.core.start("ntwk", &[]).await.unwrap();
+    project(&a.core, &p, 1).await;
+    let t = a.core.open(&p, "x", "").await.unwrap();
+    ticket(&a.core, &t, 0).await;
+    a.core.comment(&t, "before").await.unwrap();
+    let before = ticket(&a.core, &t, 1).await;
+
+    let (old, _) = a.core.core().await.unwrap();
+    a.core.runtime().stop(old).await.unwrap();
+    until("another core", &a.core, || async { Ok(a.core.core().await.ok().filter(|(id, _)| *id != old)) }).await;
+    assert_eq!(ticket(&a.core, &t, 1).await, before, "rebuilt from the node");
+
+    b.core.add_peer(a.core.listen()).await.unwrap();
+    assert_eq!(ticket(&b.core, &t, 1).await, before);
+    let said = a.core.comment(&t, "after").await.unwrap();
+    until("the other node holds it", &a.core, || async { Ok(a.core.reached(&p, &said, None).await?.then_some(())) }).await;
+    assert_eq!(texts(&b.core.changes(&t).await.unwrap()), ["before", "after"], "it's there once it's said to be");
+    assert!(!a.core.reached(&p, &"0".repeat(64), None).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!a.core.reached(&p, &"0".repeat(64), None).await.unwrap(), "what no one holds isn't");
+}
