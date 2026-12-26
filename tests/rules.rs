@@ -64,7 +64,7 @@ impl Store {
             log.reverse();
         }
         std::fs::write(node.join("log"), log.concat()).unwrap();
-        App::run(Options { home: home.into(), keys: home.join("keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, as_runner: false }).await.unwrap()
+        App::run(Options { home: home.into(), keys: home.join("keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, signs: ntwk_tickets::Signs::Me }).await.unwrap()
     }
 }
 

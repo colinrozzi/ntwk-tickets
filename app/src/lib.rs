@@ -39,6 +39,10 @@ fn monitor(subject: String) -> Result<(), String>;
 
 const CORE_MANIFEST: &str = include_str!("../../core/manifest.toml");
 
+/// The keys its core may sign with besides mine
+const RUNNER: &str = "ntwk-runner";
+const COORDINATOR: &str = "ntwk-coordinator";
+
 /// The most times a child is started again before this gives up on it
 const MAX_RESTARTS: u32 = 5;
 
@@ -53,8 +57,9 @@ struct State {
     node_manifest: String,
     home: String,
     sync: String,
-    /// its core signs for a runner's agents too
-    as_runner: bool,
+    /// the key its core signs with besides mine: `ntwk-runner`, for a runner's agents, or
+    /// `ntwk-coordinator`, for everything. Empty: none
+    other: &'static str,
     node: String,
     core: String,
     /// children this actor stopped itself: their end isn't a failure
@@ -140,11 +145,14 @@ fn start_node() -> Result<(), String> {
 }
 
 fn start_core() -> Result<String, String> {
-    let (node, sync, as_runner) = STATE.with(|st| (st.node.clone(), st.sync.clone(), st.as_runner));
-    let keys = if as_runner { "\"ntwk-me\", \"ntwk-runner\"" } else { "\"ntwk-me\"" };
-    let id = spawn(CORE_MANIFEST.replace("{listen}", &sync).replace("{keys}", keys))?;
+    let (node, sync, other) = STATE.with(|st| (st.node.clone(), st.sync.clone(), st.other));
+    let keys = if other.is_empty() { "\"ntwk-me\"".to_string() } else { format!("\"ntwk-me\", \"{}\"", other) };
+    let id = spawn(CORE_MANIFEST.replace("{listen}", &sync).replace("{keys}", &keys))?;
     STATE.with_mut(|st| st.core = id.clone());
     let key = call(&id, "ntwk:tickets/peers.setup", vec![s(&node), s(&sync)])?;
+    if other == COORDINATOR {
+        call(&id, "ntwk:tickets/peers.as-coordinator", vec![])?;
+    }
     Ok(match key {
         Value::String(k) => k,
         other => format!("{:?}", other),
@@ -187,17 +195,22 @@ fn init(_config: Value) -> Value {
 
 #[export(name = "ntwk:tickets/app.setup")]
 fn setup(home: String, sync: String, node_manifest: String) -> Value {
-    set_up(home, sync, node_manifest, false)
+    set_up(home, sync, node_manifest, "")
 }
 
 #[export(name = "ntwk:tickets/app.setup-as-runner")]
 fn setup_as_runner(home: String, sync: String, node_manifest: String) -> Value {
-    set_up(home, sync, node_manifest, true)
+    set_up(home, sync, node_manifest, RUNNER)
 }
 
-fn set_up(home: String, sync: String, node_manifest: String, as_runner: bool) -> Value {
+#[export(name = "ntwk:tickets/app.setup-as-coordinator")]
+fn setup_as_coordinator(home: String, sync: String, node_manifest: String) -> Value {
+    set_up(home, sync, node_manifest, COORDINATOR)
+}
+
+fn set_up(home: String, sync: String, node_manifest: String, other: &'static str) -> Value {
     let r = (|| {
-        STATE.set(State { node_manifest, home, sync, as_runner, node: String::new(), core: String::new(), stopping: Vec::new(), restarts: 0 });
+        STATE.set(State { node_manifest, home, sync, other, node: String::new(), core: String::new(), stopping: Vec::new(), restarts: 0 });
         start_node()?;
         start_core()?;
         Ok(Value::String(get(|st| st.core.clone())))

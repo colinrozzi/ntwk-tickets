@@ -35,6 +35,10 @@
 // or a link), which is signed with the runner's own, ntwk-runner. It's judged as any key's is, so
 // the runner's must be a member. It syncs as mine: only events are signed with the runner's key.
 //
+// Or everything is signed with ntwk-coordinator, the key of the agent that coordinates the others for
+// me, so its words aren't taken for mine (as-coordinator). It's judged as any key's is too: a ticket
+// it opens is its own, and not mine. It syncs as mine, so a project it starts has me as a member.
+//
 // A project and its tickets sync as one scope, the project's id (which is why each of a ticket's
 // events names it): with the nodes of its members (whose node key is their author key, ntwk-me),
 // and, for a project being joined, with the key it was joined through until its genesis arrives.
@@ -156,6 +160,11 @@ exports {
     // once: the node, and the actor its watch tells (by message: pass those to noted). Answers my key
     ntwk:tickets/rules.setup: func(node: string, watcher: string) -> result<string, string>,
     ntwk:tickets/rules.me: func() -> string,
+    // sign everything from now on with the key ntwk-coordinator (if the app was given it), which is
+    // made if there's none: answers it
+    ntwk:tickets/rules.as-coordinator: func() -> result<string, string>,
+    // the key that signs: the coordinator's then, or mine
+    ntwk:tickets/rules.writer: func() -> string,
     ntwk:tickets/rules.projects: func() -> list<project>,
     // every ticket, of every project here
     ntwk:tickets/rules.tickets: func() -> list<ticket>,

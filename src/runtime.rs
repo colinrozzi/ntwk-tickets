@@ -11,7 +11,7 @@
 //! ```
 //!
 //! and nothing in it reaches further than the root's grant below: the files under `home`, your key
-//! `ntwk-me` (and to write for a runner's agents, its key `ntwk-runner`), listening where it syncs (and connecting anywhere: peers), and spawning children of
+//! `ntwk-me` (and to write for a runner's agents, its key `ntwk-runner`, or as the coordinator, `ntwk-coordinator`), listening where it syncs (and connecting anywhere: peers), and spawning children of
 //! the packages built in here, and only those.
 
 use std::path::{Path, PathBuf};
@@ -38,6 +38,8 @@ use theater_handler_runtime::{RuntimeHandler, RuntimeHostConfig};
 use theater_handler_self::{SelfHandler, SelfHostConfig};
 use theater_handler_tcp::{TcpHandler, TcpHandlerConfig};
 use tokio::sync::{mpsc, oneshot};
+
+use crate::Signs;
 
 /// The root actor, built from app/
 const APP_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/app/target/wasm32-unknown-unknown/release/tickets_app.wasm"));
@@ -106,11 +108,13 @@ struct Tcp {
 
 impl Runtime {
     /// Spawn the root actor with the app's grant: `home`'s files, your key, listening on `listen`,
-    /// and spawning children; and to write for a runner's agents, its key
-    pub async fn spawn_root(&self, home: &Path, listen: Vec<String>, as_runner: bool) -> Result<ActorHandle, String> {
+    /// and spawning children; and to write as someone else, their key
+    pub async fn spawn_root(&self, home: &Path, listen: Vec<String>, signs: Signs) -> Result<ActorHandle, String> {
         let mut keys = vec!["ntwk-me".to_string()];
-        if as_runner {
-            keys.push("ntwk-runner".to_string());
+        match signs {
+            Signs::Me => {}
+            Signs::Runner => keys.push("ntwk-runner".to_string()),
+            Signs::Coordinator => keys.push("ntwk-coordinator".to_string()),
         }
         let handlers = vec![
             HandlerConfig::unit("self"),

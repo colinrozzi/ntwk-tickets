@@ -30,6 +30,7 @@ ntwk-tickets ls --project ntwk --status open --json
 | `projects` | the projects you have, and their members |
 | `project new <name> [member...]` | start one; you're a member |
 | `project add\|remove <project> <key>` | |
+| `project add --all <key>` | to every project you're in; where it's a member already, nothing is written |
 | `project join <project id> <key>` | a project someone added you to, through a member's key |
 | `new [--parent <ticket>] <project> <title> [body...]` | open a ticket, perhaps as part of another of the project |
 | `ls [--project <p>] [--status <s>] [--assignee <key\|me>] [--parent <ticket>]` | |
@@ -45,7 +46,8 @@ catches up with the nodes on this machine, does its one thing, waits until anoth
 exits. A change prints the ticket or project as it is after it. Setting what's so already writes nothing.
 
 - `--json` prints the answer as JSON (`show`: the ticket, with its `children` and `changes`), and `--timeout <seconds>`
-  is how long to wait, 60 if not said. Options go before a body or a comment, which is taken as it is;
+  is how long to wait, 60 if not said. `--as coordinator` has the agent that coordinates the others sign,
+  not you (see Who signs). Options go before a body or a comment, which is taken as it is;
   `--` ends them.
 - Exit codes: 0 done; 1 it failed, and stderr says why; 2 asked wrongly; 3 no other node is up that has
   the project (for a new or joined one: that's yours), and nothing was written; 124 timed out, and stderr
@@ -121,13 +123,36 @@ ntwk-tickets link --as runner t-3f9a2c https://github.com/colinrozzi/ntwk/pull/1
 - Only a comment or a link: a ticket's status and assignee stay a person's to set. This keeps the record
   straight, and keeps nothing in: an agent on your machine can reach your key too.
 
+### The coordinator
+
+An agent that runs the others for you (files tickets, hands them out, answers on them) signs with a key of
+its own too, `ntwk-coordinator`, so its words aren't taken for yours. Every command takes `--as coordinator`:
+
+```sh
+ntwk-tickets project add --all "$(ntwk-tickets me --as coordinator)"    # once: a member of every project
+ntwk-tickets new --as coordinator ntwk "The timer drifts" Seen in three places.
+ntwk-tickets status --as coordinator t-3f9a2c in-progress
+```
+
+- The key is `$NTWK_KEYS/ntwk-coordinator.key`, made the first time anything is run `--as coordinator`. It's
+  one per key folder: for the same coordinator on another machine, copy it there.
+- `me --as coordinator` prints it. Anywhere else, `me` is you whoever signs: `assign --as coordinator
+  t-3f9a2c me` gives you the ticket.
+- It has to be a member, as the runner's does: also of a project you start later, so add it there then.
+  One that it starts has you as a member too.
+- As with the runner's, only events are signed with it: the node is yours, and syncs as `ntwk-me`.
+- It's a member like any other, so it may change the status and assignee only of a ticket it opened or that's
+  assigned to it. And you may not change those of one it opened, unless it's assigned to you: on a machine
+  with its key, `--as coordinator` does it.
+
 ## With agents
 
 `ntwk-agents work --ticket <t-…> <name> <repos>` hands a ticket to an agent (its README says how). The two
 apps don't know each other: each runs the other's commands, and each record names the other.
 
 - The agent's start says `for <ticket id>`, for good. Here, whoever hands it over links `agent:<id>`, makes
-  the ticket `in-progress` and assigns the runner's key. They sign that, as themselves: only a ticket's
+  the ticket `in-progress` and assigns the runner's key. They sign that, as themselves (or the coordinator
+  does, for `ntwk-agents work --as coordinator`): only a ticket's
   reporter or its assignee may set those two.
 - The agent comments, and links its branch or PR, `--as runner`.
 - A ticket's agents are a query: `ntwk-agents ls --json`, those whose `for` is its id. So are its parts:

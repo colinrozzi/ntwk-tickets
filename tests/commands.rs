@@ -327,3 +327,90 @@ async fn a_runner_signs_what_its_agents_say_once_it_is_a_member() {
     let (s, a) = tokio::join!(me.cmd(&["status", "--as", "runner", name, "done"]), me.cmd(&["assign", "--as", "runner", name, "me"]));
     assert_eq!((s.status.code(), a.status.code()), (Some(2), Some(2)));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_coordinator_signs_every_command_with_a_key_of_its_own() {
+    let w = World::new();
+    let me = w.me();
+    let _k = me.keep().await;
+    let p = me.json(&["project", "new", "ntwk"]).await;
+    let mine = text(&p["author"]);
+    let ours = me.json(&["new", "ntwk", "a person's"]).await;
+    let ours = text(&ours["name"]);
+
+    // its key is made the first time it's asked for, and is the same from then on
+    assert!(!w.at("me/keys/ntwk-coordinator.key").exists());
+    let coordinator = me.ok(&["me", "--as", "coordinator"]).await;
+    assert!(w.at("me/keys/ntwk-coordinator.key").exists());
+    assert_ne!(coordinator, mine);
+    assert_eq!((me.ok(&["me", "--as", "coordinator"]).await, me.ok(&["me"]).await), (coordinator.clone(), mine.to_string()));
+
+    // it isn't a member: nothing is written, and it says what to run, which does it
+    let o = me.cmd(&["new", "--as", "coordinator", "ntwk", "too early"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    let said = err(&o);
+    assert!(said.contains("the coordinator isn't a member of ntwk"), "{said}");
+    let run: Vec<&str> = said.split('`').nth(1).unwrap_or_else(|| panic!("{said}")).split(' ').collect();
+    assert_eq!((&run[..3], run[4]), (&["ntwk-tickets", "project", "add"][..], coordinator.as_str()));
+    me.ok(&run[1..]).await;
+
+    // a ticket of its own, from new to handed over. As a member, `me` is me, whoever signs
+    let t = me.json(&["new", "--as", "coordinator", "ntwk", "its own"]).await;
+    let name = text(&t["name"]);
+    assert_eq!(text(&t["reporter"]), coordinator);
+    me.ok(&["assign", "--as", "coordinator", name, &coordinator[..8]]).await;
+    me.ok(&["status", "--as", "coordinator", name, "in-progress"]).await;
+    me.ok(&["comment", "--as", "coordinator", name, "on it, --as said"]).await;
+    me.ok(&["link", "--as", "coordinator", name, "https://example.com/pr/3"]).await;
+    me.ok(&["comment", name, "thanks"]).await;
+    let whole = me.json(&["show", "--as", "coordinator", name]).await;
+    let changes: Vec<(&str, &str)> = whole["changes"].as_array().unwrap().iter().map(|c| (text(&c["author"]), text(&c["text"]))).collect();
+    let its = coordinator.as_str();
+    assert_eq!(changes, [(its, its), (its, "in-progress"), (its, "on it, --as said"), (its, "https://example.com/pr/3"), (mine, "thanks")]);
+    let its_own = me.json(&["ls", "--assignee", its]).await;
+    let my_own = me.json(&["ls", "--as", "coordinator", "--assignee", "me"]).await;
+    assert_eq!((its_own.as_array().unwrap().len(), my_own.as_array().unwrap().len()), (1, 0));
+
+    // who may change a ticket is as it was: neither may change the other's
+    let (a, b) = tokio::join!(me.cmd(&["status", name, "done"]), me.cmd(&["status", "--as", "coordinator", ours, "done"]));
+    for o in [a, b] {
+        assert_eq!(o.status.code(), Some(1), "{o:?}");
+        assert!(err(&o).contains("only its reporter"), "{o:?}");
+    }
+
+    // but it can give me one of its own, and then I may
+    assert_eq!(text(&me.json(&["assign", "--as", "coordinator", name, "me"]).await["assignee"]), mine);
+    me.ok(&["status", name, "done"]).await;
+
+    // a project it starts has me in it: my nodes are who syncs it
+    let q = me.json(&["project", "new", "--as", "coordinator", "side"]).await;
+    let members: BTreeSet<&str> = q["members"].as_array().unwrap().iter().map(text).collect();
+    assert_eq!((text(&q["author"]), members), (its, BTreeSet::from([its, mine])));
+    me.ok(&["new", "side", "mine there"]).await;
+
+    // members are its to add and remove, as any member's
+    let other = "ab".repeat(32);
+    assert_eq!(me.json(&["project", "add", "--as", "coordinator", "ntwk", &other]).await["members"].as_array().unwrap().len(), 3);
+    assert_eq!(me.json(&["project", "remove", "--as", "coordinator", "ntwk", &other]).await["members"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_is_added_to_every_project_at_once() {
+    let w = World::new();
+    let me = w.me();
+    let _k = me.keep().await;
+    for p in ["one", "two", "three"] {
+        me.ok(&["project", "new", p]).await;
+    }
+    let key = me.ok(&["me", "--as", "coordinator"]).await;
+    me.ok(&["project", "add", "two", &key]).await;
+    let before = events(&me.home().join("keep/node"));
+    let all = me.json(&["project", "add", "--all", &key]).await;
+    let all = all.as_array().unwrap();
+    assert_eq!(all.iter().map(|p| text(&p["name"])).collect::<Vec<_>>(), ["one", "three", "two"]);
+    assert!(all.iter().all(|p| p["members"].as_array().unwrap().iter().any(|m| text(m) == key)));
+    // where it was a member already nothing is written, and so nowhere the second time
+    assert_eq!(events(&me.home().join("keep/node")), before + 2);
+    me.ok(&["project", "add", "--all", &key]).await;
+    assert_eq!(events(&me.home().join("keep/node")), before + 2);
+}

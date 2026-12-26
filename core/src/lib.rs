@@ -49,6 +49,10 @@ fn register() -> Result<(), String>;
 fn rules_setup(node: String, watcher: String) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "me")]
 fn rules_me() -> String;
+#[import(module = "ntwk:tickets/rules", name = "as-coordinator")]
+fn rules_as_coordinator() -> Result<String, String>;
+#[import(module = "ntwk:tickets/rules", name = "writer")]
+fn rules_writer() -> String;
 #[import(module = "ntwk:tickets/rules", name = "projects")]
 fn rules_projects() -> Value;
 #[import(module = "ntwk:tickets/rules", name = "tickets")]
@@ -217,6 +221,11 @@ fn me() -> Value {
     string(ready().map(|_| rules_me()))
 }
 
+#[export(name = "ntwk:tickets/core.writer")]
+fn writer() -> Value {
+    string(ready().map(|_| rules_writer()))
+}
+
 #[export(name = "ntwk:tickets/core.projects")]
 fn projects() -> Value {
     match ready() {
@@ -335,6 +344,11 @@ fn setup(node: String, listen: String) -> Value {
         log(format!("tickets-core: {} syncing on {}", &me[..8], listen));
         Ok(me)
     })())
+}
+
+#[export(name = "ntwk:tickets/peers.as-coordinator")]
+fn as_coordinator() -> Value {
+    string(ready().and_then(|_| rules_as_coordinator()))
 }
 
 #[export(name = "ntwk:tickets/peers.add-peer")]
