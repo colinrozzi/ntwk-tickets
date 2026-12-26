@@ -37,7 +37,12 @@ struct Store(Vec<Event>);
 impl Store {
     /// Write an event: answers its id
     fn write(&mut self, who: &Who, sm: Option<&str>, parents: &[&str], body: &str) -> String {
-        let mut text = format!("ntwk 1\nauthor {}\n", who.key());
+        self.write_as(who, &who.key(), sm, parents, body)
+    }
+
+    /// Write one that says it's by this author, whoever signs it: no node would admit it
+    fn write_as(&mut self, who: &Who, author: &str, sm: Option<&str>, parents: &[&str], body: &str) -> String {
+        let mut text = format!("ntwk 1\nauthor {author}\n");
         if let Some(sm) = sm {
             text += &format!("sm {sm}\n");
         }
@@ -64,7 +69,7 @@ impl Store {
             log.reverse();
         }
         std::fs::write(node.join("log"), log.concat()).unwrap();
-        App::run(Options { home: home.into(), keys: home.join("keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, as_runner: false }).await.unwrap()
+        App::run(Options { home: home.into(), keys: home.join("keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, signs: ntwk_tickets::Signs::Me }).await.unwrap()
     }
 }
 
@@ -210,4 +215,61 @@ async fn a_tickets_owner_runs_it_whoever_it_is_given_to() {
     let (ticket, changes) = &tickets[0];
     assert_eq!((ticket.status.as_str(), &ticket.reporter, ticket.assignee.as_ref()), ("done", &runner.key(), Some(&runner.key())));
     assert_eq!(texts(changes), [runner.key().as_str(), "mine", "done"]);
+}
+
+/// A project's events and its tickets' don't follow each other, so an assign is judged by who was
+/// ever a member, whichever came first
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ticket_is_only_given_to_who_was_ever_a_member() {
+    let (me, gone, late, stranger) = (Who::new(1), Who::new(2), Who::new(3), Who::new(4));
+    let mut s = Store::default();
+    let p = s.write(&me, None, &[], &format!("kind project\nname p\nmember {}\nnonce 1\n", gone.key()));
+    let status = |x: &str| format!("kind status\nproject {p}\nstatus {x}\n");
+    let assign = |to: &Who| format!("kind assign\nproject {p}\nkey {}\n", to.key());
+    let mut ticket = |title: &str, to: &Who| {
+        let t = s.write(&me, None, &[], &format!("kind ticket\nproject {p}\ntitle {title}\nnonce 1\n\n"));
+        let a = s.write(&me, Some(&t), &[&t], &assign(&gone));
+        let a = s.write(&me, Some(&t), &[&a], &assign(to));
+        // which is for whoever it was given to
+        let x = s.write(to, Some(&t), &[&a], &status("done"));
+        (t, x)
+    };
+    ticket("a: to one who left", &gone);
+    ticket("b: to one who joined later", &late);
+    let (t, x) = ticket("c: to a stranger", &stranger);
+    // the stranger can't pass it on either, and it's still the last member's it was given to
+    let x = s.write(&stranger, Some(&t), &[&x], &assign(&me));
+    s.write(&gone, Some(&t), &[&x], &status("in-progress"));
+
+    let out = s.write(&me, Some(&p), &[&p], &format!("kind remove\nkey {}\n", gone.key()));
+    let add = s.write(&me, Some(&p), &[&out], &format!("kind add\nkey {}\n", late.key()));
+    // who isn't a member can't make the stranger one
+    s.write(&stranger, Some(&p), &[&add], &format!("kind add\nkey {}\n", stranger.key()));
+
+    let (members, mut tickets) = read(&s, &p).await;
+    let mut left = vec![me.key(), late.key()];
+    left.sort();
+    assert_eq!(members, left);
+    tickets.sort_by(|x, y| x.0.title.cmp(&y.0.title));
+    let are: Vec<_> = tickets.iter().map(|(t, _)| (&t.title[..1], t.status.as_str(), t.assignee.clone().unwrap())).collect();
+    assert_eq!(are, [("a", "done", gone.key()), ("b", "done", late.key()), ("c", "in-progress", gone.key())]);
+    assert_eq!(texts(&tickets[2].1), [gone.key().as_str(), "in-progress"]);
+}
+
+/// A node checks who an event is by before it stores it. The rules don't lean on that: no author
+/// isn't the no one a ticket is given to at first
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_event_by_no_one_does_not_count() {
+    let me = Who::new(1);
+    let mut s = Store::default();
+    let p = s.write(&me, None, &[], "kind project\nname p\nnonce 1\n");
+    let t = s.write(&me, None, &[], &format!("kind ticket\nproject {p}\ntitle t\nnonce 1\n\n"));
+    let x = s.write_as(&me, "", Some(&t), &[&t], &format!("kind status\nproject {p}\nstatus closed\n"));
+    let x = s.write_as(&me, "", Some(&t), &[&x], &format!("kind assign\nproject {p}\nkey {}\n", me.key()));
+    s.write_as(&me, "", Some(&t), &[&x], &format!("kind comment\nproject {p}\n\nboo"));
+
+    let (_, tickets) = read(&s, &p).await;
+    let (ticket, changes) = &tickets[0];
+    assert_eq!((ticket.status.as_str(), ticket.assignee.as_ref()), ("open", None));
+    assert!(changes.is_empty(), "{changes:?}");
 }

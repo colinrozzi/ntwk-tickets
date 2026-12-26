@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ntwk_tickets::names::{find_key, find_project, find_ticket};
-use ntwk_tickets::{App, Change, Options, Project, Ticket, STATUSES, UNLISTED};
+use ntwk_tickets::{App, Change, Options, Project, Signs, Ticket, STATUSES, UNLISTED};
 
 use crate::merged::{ask_all, finished, prs, since_finished, Pr};
 use crate::{home, USAGE};
@@ -35,8 +35,9 @@ struct Args {
     status: Option<String>,
     assignee: Option<String>,
     parent: Option<String>,
-    /// signed by this machine's runner
-    as_runner: bool,
+    signs: Signs,
+    /// project add: to every project
+    all: bool,
     /// the command's arguments
     words: Vec<String>,
 }
@@ -50,7 +51,7 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
         "comment" => 1,
         _ => usize::MAX,
     };
-    let mut a = Args { json: false, timeout: DEFAULT_TIMEOUT, project: None, status: None, assignee: None, parent: None, as_runner: false, words: Vec::new() };
+    let mut a = Args { json: false, timeout: DEFAULT_TIMEOUT, project: None, status: None, assignee: None, parent: None, signs: Signs::Me, all: false, words: Vec::new() };
     let mut it = args.iter();
     let mut options = true;
     while let Some(&arg) = it.next() {
@@ -67,10 +68,13 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             "--status" if command == "ls" => a.status = Some(value()?),
             "--assignee" if command == "ls" => a.assignee = Some(value()?),
             "--parent" if matches!(command, "ls" | "new") => a.parent = Some(value()?),
-            // what an agent says, links and opens. Status and assignee are a person's to set
-            "--as" if matches!(command, "comment" | "link" | "new") => match value()?.as_str() {
-                "runner" => a.as_runner = true,
-                who => return Err(format!("--as is runner, not {who}")),
+            "--all" if command == "project" => a.all = true,
+            "--as" => match value()?.as_str() {
+                "coordinator" => a.signs = Signs::Coordinator,
+                // what an agent says, links and opens. Status and assignee are a person's to set
+                "runner" if matches!(command, "comment" | "link" | "new") => a.signs = Signs::Runner,
+                "runner" => return Err(format!("{command} has no --as runner: only comment, link and new do")),
+                who => return Err(format!("--as is coordinator or runner, not {who}")),
             },
             "--timeout" => {
                 let v = value()?;
@@ -82,6 +86,8 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
     let words: Vec<&str> = a.words.iter().map(|w| w.as_str()).collect();
     let right = match (command, words.as_slice()) {
         ("merged", _) | ("me" | "projects" | "ls", []) | ("show", [_]) | ("status" | "assign" | "link", [_, _]) => true,
+        ("project", ["add", _]) => a.all,
+        ("project", _) if a.all => false,
         ("project", ["new", _, ..] | ["add" | "remove" | "join", _, _]) => true,
         ("new" | "comment", [_, _, ..]) => true,
         _ => false,
@@ -138,17 +144,19 @@ pub async fn main(command: &str, args: &[&str]) -> ExitCode {
 /// What a command answers with
 enum Answer {
     Project(String),
+    /// all of them, with whom they each have now
+    Projects,
     Ticket(String),
 }
 
 async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<(), Failed> {
     let mut opts = Options::new(home().join("cli"), UNLISTED.to_string());
-    opts.as_runner = args.as_runner;
+    opts.signs = args.signs;
     let app = App::run_spare(opts, false, &home().join("spare"), false).await?;
     let now = |what: &str| *waiting.borrow_mut() = what.to_string();
     let words: Vec<&str> = args.words.iter().map(|w| w.as_str()).collect();
     if command == "me" {
-        return print(args.json, app.key(), || println!("{}", app.key())).map_err(Failed::from);
+        return print(args.json, app.writer(), || println!("{}", app.writer())).map_err(Failed::from);
     }
 
     now("catching up with the other nodes");
@@ -173,14 +181,31 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
     if command == "merged" {
         return merged(&app, args, &now).await;
     }
-    // what's written: its project and the event; and what to show for it. No event: it was so already
+    // what's written, each event with its project; and what to show for it. No event: it was so already
     let me = app.key().to_string();
-    let (project, event, answer) = match (command, words.as_slice()) {
+    let (written, answer): (Vec<(String, String)>, Answer) = match (command, words.as_slice()) {
         ("project", ["new", name, members @ ..]) => {
             mine_up(&app).await?;
             let members: Vec<String> = members.iter().map(|m| key(m, &me)).collect::<Result<_, _>>()?;
             let id = app.start(name, &members).await?;
-            (id.clone(), Some(id.clone()), Answer::Project(id))
+            (vec![(id.clone(), id.clone())], Answer::Project(id))
+        }
+        ("project", ["add", k]) => {
+            let k = key(k, &me)?;
+            // the ones whoever signs may add to: a project may be here that they're no longer in
+            let projects = app.projects().await?;
+            let (theirs, others): (Vec<&Project>, Vec<&Project>) = projects.iter().filter(|p| p.here && !p.members.contains(&k)).partition(|p| p.members.iter().any(|m| m == app.writer()));
+            for p in others {
+                eprintln!("ntwk-tickets: not {}: {} isn't a member of it", line(&p.name), who(app.writer()));
+            }
+            for p in &theirs {
+                others_up(&app, &p.id, &p.name).await?;
+            }
+            let mut written = Vec::new();
+            for p in theirs {
+                written.push((p.id.clone(), app.add(&p.id, &k).await?));
+            }
+            (written, Answer::Projects)
         }
         ("project", ["join", id, via]) => {
             mine_up(&app).await?;
@@ -191,7 +216,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
                 tokio::time::sleep(POLL).await;
             }
             app.caught_up().await?;
-            (id.clone(), Some(id.clone()), Answer::Project(id))
+            (vec![(id.clone(), id.clone())], Answer::Project(id))
         }
         ("project", [change, name, k]) => {
             let projects = app.projects().await?;
@@ -203,7 +228,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
             } else {
                 Some(app.remove(&p.id, member(&p.members, k, &me)?).await?)
             };
-            (p.id.clone(), event, Answer::Project(p.id.clone()))
+            (event.map(|e| (p.id.clone(), e)).into_iter().collect(), Answer::Project(p.id.clone()))
         }
         ("new", [name, title, body @ ..]) => {
             let projects = app.projects().await?;
@@ -215,7 +240,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
                 return Err(format!("{} is in {}, and a ticket's parent is in its own project", t.name, line(&t.project)).into());
             }
             let id = app.open_under(&p.id, title, &body.join(" "), parent.map_or("", |t| &t.id)).await?;
-            (p.id.clone(), Some(id.clone()), Answer::Ticket(id))
+            (vec![(p.id.clone(), id.clone())], Answer::Ticket(id))
         }
         (_, [name, rest @ ..]) => {
             let tickets = app.tickets().await?;
@@ -234,17 +259,18 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
                 "comment" => Some(app.comment(&t.id, &said).await?),
                 _ => Some(app.link(&t.id, &said).await?),
             };
-            (t.project_id.clone(), event, Answer::Ticket(t.id.clone()))
+            (event.map(|e| (t.project_id.clone(), e)).into_iter().collect(), Answer::Ticket(t.id.clone()))
         }
         _ => return Err(format!("{command}: wrong arguments").into()),
     };
-    if let Some(event) = event {
+    for (project, event) in written {
         now(WRITTEN);
         // a project that's new to my nodes has to reach one of them, not only its other members'
         let whose = (command == "project" && matches!(words[0], "new" | "join")).then_some(me.as_str());
         reach(&app, &project, &event, whose).await?;
     }
     match answer {
+        Answer::Projects => projects(&app, args.json).await?,
         Answer::Project(id) => {
             let p = app.projects().await?.into_iter().find(|p| p.id == id).ok_or("the project is gone".to_string())?;
             print(args.json, &p, || print_project(&p))?;
@@ -269,7 +295,7 @@ async fn reach(app: &App, project: &str, event: &str, whose: Option<&str>) -> Re
 }
 
 /// Make done each unfinished ticket that has a PR merged and none still open, of these or of all,
-/// saying so in a comment. Both are signed by me, so only the tickets I run
+/// saying so in a comment. Both are signed by me, or the coordinator, so only the tickets whoever signs runs
 async fn merged(app: &App, args: &Args, now: &impl Fn(&str)) -> Result<(), Failed> {
     let projects = app.projects().await?;
     let project = args.project.as_deref().map(|p| find_project(&projects, p)).transpose()?;
@@ -314,8 +340,8 @@ async fn merged(app: &App, args: &Args, now: &impl Fn(&str)) -> Result<(), Faile
             eprintln!("ntwk-tickets: {} isn't done yet: still open: {}", t.name, open.join(", "));
             continue;
         }
-        if ![Some(&t.reporter), t.owner.as_ref(), t.assignee.as_ref()].contains(&Some(&app.key().to_string())) {
-            eprintln!("ntwk-tickets: {} has its PRs merged, but isn't yours to make done: only its reporter, its owner and its assignee may", t.name);
+        if ![Some(&t.reporter), t.owner.as_ref(), t.assignee.as_ref()].contains(&Some(&app.writer().to_string())) {
+            eprintln!("ntwk-tickets: {} has its PRs merged, but isn't {}'s to make done: only its reporter, its owner and its assignee may", t.name, who(app.writer()));
             continue;
         }
         others_up(app, &t.project_id, &t.project).await?;
@@ -506,11 +532,16 @@ mod tests {
         let a = parse("ls", &["--project", "p", "--status", "done", "--assignee", "me"]).unwrap();
         assert_eq!((a.project.as_deref(), a.status.as_deref(), a.assignee.as_deref()), (Some("p"), Some("done"), Some("me")));
         let a = parse("comment", &["--as", "runner", "t-123456", "it's", "--as", "it was"]).unwrap();
-        assert_eq!((a.as_runner, words(&a)), (true, vec!["t-123456", "it's", "--as", "it was"]));
+        assert_eq!((a.signs, words(&a)), (Signs::Runner, vec!["t-123456", "it's", "--as", "it was"]));
         let a = parse("new", &["--as", "runner", "p", "title", "it", "--as", "was"]).unwrap();
-        assert_eq!((a.as_runner, words(&a)), (true, vec!["p", "title", "it", "--as", "was"]));
+        assert_eq!((a.signs, words(&a)), (Signs::Runner, vec!["p", "title", "it", "--as", "was"]));
         let a = parse("merged", &["--project", "p", "t-123456", "t-654321"]).unwrap();
         assert_eq!((a.project.as_deref(), words(&a)), (Some("p"), vec!["t-123456", "t-654321"]));
+        for (command, args) in [("me", vec![]), ("ls", vec![]), ("merged", vec![]), ("new", vec!["p", "title"]), ("status", vec!["t-123456", "done"]), ("project", vec!["add", "p", "k"])] {
+            let all = [vec!["--as", "coordinator"], args].concat();
+            assert_eq!(parse(command, &all).unwrap().signs, Signs::Coordinator, "{command}");
+        }
+        assert!(parse("project", &["add", "--all", "k"]).unwrap().all);
         assert_eq!(parse("new", &["--parent", "t-123456", "p", "title"]).unwrap().parent.as_deref(), Some("t-123456"));
     }
 
@@ -533,6 +564,10 @@ mod tests {
             ("status", vec!["t-123456", "done", "--timeout", "0"]),
             ("status", vec!["--as", "runner", "t-123456", "done"]),
             ("merged", vec!["--as", "runner"]),
+            ("me", vec!["--as", "runner"]),
+            ("project", vec!["add", "k"]),
+            ("project", vec!["add", "--all", "p", "k"]),
+            ("project", vec!["remove", "--all", "k"]),
             ("comment", vec!["--as", "me", "t-123456", "hi"]),
             ("show", vec!["--parent", "t-123456", "t-654321"]),
         ] {

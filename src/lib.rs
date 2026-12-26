@@ -82,6 +82,19 @@ pub struct Peer {
     pub projects: Vec<String>,
 }
 
+/// Who signs what's written. The node is yours whoever it is, and syncs as you
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signs {
+    /// you, with `ntwk-me`
+    Me,
+    /// comments, links and new tickets by this machine's runner, for one of its agents, with
+    /// `ntwk-runner`, which has to be there; anything else by you
+    Runner,
+    /// everything by the agent that coordinates the others for you, with `ntwk-coordinator`, made if
+    /// there's none yet
+    Coordinator,
+}
+
 /// What to run
 pub struct Options {
     /// the app's files: its node's store is `home/node`
@@ -93,15 +106,13 @@ pub struct Options {
     pub sync: String,
     /// where the cores on this machine list themselves (none: not listed, and finding no one)
     pub peers_dir: Option<PathBuf>,
-    /// to sign its comments, links and new tickets as this machine's runner (whose key, `ntwk-runner`, is among
-    /// yours), for one of its agents; whatever else it writes is yours
-    pub as_runner: bool,
+    pub signs: Signs,
 }
 
 impl Options {
     /// Your keys, listed in [`default_peers_dir`]
     pub fn new(home: impl Into<PathBuf>, sync: String) -> Self {
-        Options { home: home.into(), keys: ntwk_host::default_keys(), sync, peers_dir: Some(default_peers_dir()), as_runner: false }
+        Options { home: home.into(), keys: ntwk_host::default_keys(), sync, peers_dir: Some(default_peers_dir()), signs: Signs::Me }
     }
 }
 
@@ -159,6 +170,7 @@ pub struct App {
     runtime: runtime::Runtime,
     root: ActorHandle,
     key: String,
+    writer: String,
     as_runner: bool,
     sync: String,
     _discovery: ntwk_syncer::Discovery,
@@ -195,7 +207,7 @@ impl App {
 
     async fn run_locked(opts: Options, lock: File, logs: bool) -> Result<App, String> {
         // asking for a key makes it, and a new one would be no runner's
-        if opts.as_runner && !opts.keys.join("ntwk-runner.key").exists() {
+        if opts.signs == Signs::Runner && !opts.keys.join("ntwk-runner.key").exists() {
             return Err(format!("no runner's key here: a runner makes one, {}", opts.keys.join("ntwk-runner.key").display()));
         }
         let home = std::fs::canonicalize({
@@ -205,8 +217,12 @@ impl App {
         .map_err(|e| e.to_string())?;
         let listen = vec![opts.sync.clone()];
         let runtime = runtime::start(&home, &opts.keys, listen.clone(), logs)?;
-        let root = runtime.spawn_root(&home, listen, opts.as_runner).await?;
-        let setup = if opts.as_runner { "ntwk:tickets/app.setup-as-runner" } else { "ntwk:tickets/app.setup" };
+        let root = runtime.spawn_root(&home, listen, opts.signs).await?;
+        let setup = match opts.signs {
+            Signs::Me => "ntwk:tickets/app.setup",
+            Signs::Runner => "ntwk:tickets/app.setup-as-runner",
+            Signs::Coordinator => "ntwk:tickets/app.setup-as-coordinator",
+        };
         runtime::call(&root, setup, vec![s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST)]).await?;
         let unlisted = opts.sync.ends_with(":0");
         let list_in = if unlisted { None } else { opts.peers_dir.clone() };
@@ -225,8 +241,9 @@ impl App {
             }
             None => None,
         };
-        let mut app = App { runtime, root, key: String::new(), as_runner: opts.as_runner, sync: opts.sync, _discovery: discovery, _looking: looking, _lock: lock };
+        let mut app = App { runtime, root, key: String::new(), writer: String::new(), as_runner: opts.signs == Signs::Runner, sync: opts.sync, _discovery: discovery, _looking: looking, _lock: lock };
         app.key = text(app.call("me", vec![]).await?);
+        app.writer = text(app.call("writer", vec![]).await?);
         Ok(app)
     }
 
@@ -242,9 +259,14 @@ impl App {
         ntwk_host::call(&core, &format!("ntwk:tickets/core.{f}"), args).await
     }
 
-    /// My key: who I write as, and how my nodes know each other
+    /// My key: how my nodes know each other, and who I write as (but see [`App::writer`])
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// The key that signs what's written: mine, or the coordinator's ([`Signs::Coordinator`])
+    pub fn writer(&self) -> &str {
+        &self.writer
     }
 
     /// Where it syncs

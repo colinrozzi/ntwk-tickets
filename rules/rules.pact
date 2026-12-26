@@ -16,7 +16,8 @@
 //                                                          opened it, if one did
 //   kind status\nproject <id>\nstatus <status>\n            open, in-progress, done or closed: by its
 //                                                          reporter, its owner or its assignee
-//   kind assign\nproject <id>\nkey <key>\n                  who does it: by the same
+//   kind assign\nproject <id>\nkey <key>\n                  who does it: by the same,
+//                                                          to someone who was ever a member
 //   kind comment\nproject <id>\n\n<text>                    by any member
 //   kind link\nproject <id>\nref <ref>\n                    by any member
 //
@@ -29,9 +30,11 @@
 // Who may write is judged by what the writer had seen (the event's ancestors), so it comes out the
 // same everywhere, whatever order events arrive in: a status by the assignee counts, even if the
 // ticket was given to someone else at the same moment. Comments, links and tickets count if their
-// author was ever a member: a project's and a ticket's events don't follow each other, and what a
-// member said stays when they go. A parent isn't judged, as it's another machine and may arrive
-// later: a ticket's children are the ones of its own project that name it.
+// author was ever a member, and an assign if who it's to was: a project's and a ticket's events don't
+// follow each other, and what a member said stays when they go. So an assign may come before the add
+// that makes it count: it's judged again when that comes. A parent isn't
+// judged, as it's another machine and may arrive later: a ticket's children are the ones of its own
+// project that name it.
 //
 // A runner sets no status or assignee, so a ticket it opens names an owner, who does: the person it's
 // the runner of. It's in the genesis, so it's in the past of every event of the ticket.
@@ -39,6 +42,10 @@
 // Everything is signed with my key, ntwk-me, but what a runner says for one of its agents (a comment,
 // a link or a new ticket), which is signed with the runner's own, ntwk-runner. It's judged as any key's is, so
 // the runner's must be a member. It syncs as mine: only events are signed with the runner's key.
+//
+// Or everything is signed with ntwk-coordinator, the key of the agent that coordinates the others for
+// me, so its words aren't taken for mine (as-coordinator). It's judged as any key's is too: a ticket
+// it opens is its own, and not mine. It syncs as mine, so a project it starts has me as a member.
 //
 // A project and its tickets sync as one scope, the project's id (which is why each of a ticket's
 // events names it): with the nodes of its members (whose node key is their author key, ntwk-me),
@@ -163,6 +170,11 @@ exports {
     // once: the node, and the actor its watch tells (by message: pass those to noted). Answers my key
     ntwk:tickets/rules.setup: func(node: string, watcher: string) -> result<string, string>,
     ntwk:tickets/rules.me: func() -> string,
+    // sign everything from now on with the key ntwk-coordinator (if the app was given it), which is
+    // made if there's none: answers it
+    ntwk:tickets/rules.as-coordinator: func() -> result<string, string>,
+    // the key that signs: the coordinator's then, or mine
+    ntwk:tickets/rules.writer: func() -> string,
     ntwk:tickets/rules.projects: func() -> list<project>,
     // every ticket, of every project here
     ntwk:tickets/rules.tickets: func() -> list<ticket>,

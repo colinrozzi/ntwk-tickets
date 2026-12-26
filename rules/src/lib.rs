@@ -52,6 +52,8 @@ fn notification(message: Vec<u8>) -> Value;
 const KEY: &str = "ntwk-me";
 /// A runner's own key: what it signs for its agents with
 const RUNNER_KEY: &str = "ntwk-runner";
+/// The key of the agent that coordinates the others for me: what it signs with
+const COORDINATOR_KEY: &str = "ntwk-coordinator";
 /// The most parents an event names
 const MAX_PARENTS: usize = 16;
 const STATUSES: [&str; 4] = ["open", "in-progress", "done", "closed"];
@@ -122,8 +124,9 @@ impl Machine {
         self.events.get(&self.id).filter(|e| e.valid && e.kind == kind)
     }
 
-    /// Take an event in, and place it and whatever waited on it, if its parents are here
-    fn take(&mut self, mut ev: Ev) {
+    /// Take an event in, and place it and whatever waited on it, if its parents are here. `ever`:
+    /// who's been a member of its project, as far as is known here (see judge_again)
+    fn take(&mut self, mut ev: Ev, ever: &BTreeSet<String>) {
         if self.events.contains_key(&ev.id) {
             return;
         }
@@ -150,7 +153,7 @@ impl Machine {
                 continue;
             }
             let depth = parents.iter().filter_map(|p| self.placed(p)).max().map_or(0, |d| d + 1);
-            let valid = self.judge(&id);
+            let valid = self.judge(&id, ever);
             let e = self.events.get_mut(&id).unwrap();
             e.depth = Some(depth);
             e.valid = valid;
@@ -165,9 +168,29 @@ impl Machine {
         }
     }
 
+    /// Judge a ticket's events again, now that these keys too have been members of its project: its
+    /// events may come before the one that made someone a member. So what counts depends on which
+    /// events are here, and not on the order they came in
+    fn judge_again(&mut self, new: &BTreeSet<String>, ever: &BTreeSet<String>) {
+        // only an assign asks who's a member, and what follows it asks who it was given to
+        if !self.order.iter().any(|(_, id)| self.events[id].kind == "assign" && new.contains(self.events[id].get("key"))) {
+            return;
+        }
+        // in order, so what an event follows is judged before it
+        let order: Vec<String> = self.order.iter().map(|(_, id)| id.clone()).collect();
+        for id in order {
+            let valid = self.judge(&id, ever);
+            self.events.get_mut(&id).unwrap().valid = valid;
+        }
+    }
+
     /// Whether an event counts, by what its author had seen: all of that is placed and judged
-    fn judge(&self, id: &str) -> bool {
+    fn judge(&self, id: &str, ever: &BTreeSet<String>) -> bool {
         let e = &self.events[id];
+        // the node has checked its signature, so it has one: but nothing below is to rest on that
+        if !is_id(&e.author) {
+            return false;
+        }
         if e.id == self.id {
             return match e.kind.as_str() {
                 "project" => !e.get("name").is_empty(),
@@ -181,7 +204,9 @@ impl Machine {
             // a ticket's events are its project's: one that names another synced with that one
             _ if self.genesis("ticket").map_or(true, |g| g.get("project") != e.get("project")) => false,
             "status" => STATUSES.contains(&e.get("status")) && self.runs(&e.author, past.as_ref()),
-            "assign" => is_id(e.get("key")) && self.runs(&e.author, past.as_ref()),
+            // to someone who was ever a member: the ticket's events don't follow the project's, so
+            // whether they were one just then isn't something every node could agree on
+            "assign" => ever.contains(e.get("key")) && self.runs(&e.author, past.as_ref()),
             "comment" => !e.rest.trim().is_empty(),
             "link" => !e.get("ref").is_empty(),
             _ => false,
@@ -254,9 +279,9 @@ impl Machine {
 
     // a ticket's
 
-    /// Who's to do it, now or as of a past
-    fn assignee<'a>(&'a self, past: Option<&'a BTreeSet<String>>) -> &'a str {
-        self.valid(past).rev().find(|e| e.kind == "assign").map_or("", |e| e.get("key"))
+    /// Who's to do it, now or as of a past. None: no one yet
+    fn assignee<'a>(&'a self, past: Option<&'a BTreeSet<String>>) -> Option<&'a str> {
+        self.valid(past).rev().find(|e| e.kind == "assign").map(|e| e.get("key"))
     }
 
     fn status(&self) -> &str {
@@ -265,7 +290,7 @@ impl Machine {
 
     /// Whether this key may set its status and assignee: its reporter, its owner, or its assignee
     fn runs(&self, key: &str, past: Option<&BTreeSet<String>>) -> bool {
-        self.events.get(&self.id).map_or(false, |g| g.author == key || g.get("owner") == key) || self.assignee(past) == key
+        self.events.get(&self.id).map_or(false, |g| g.author == key || g.get("owner") == key) || self.assignee(past) == Some(key)
     }
 }
 
@@ -331,7 +356,10 @@ impl Scope {
 }
 
 struct State {
+    /// my key: my nodes know each other by it, whoever signs
     me: String,
+    /// the coordinator's key, if everything written here is signed with that
+    coordinator: Option<String>,
     /// by the project's id. Of a project whose genesis isn't here yet too: its events may be
     /// stored before it, and are kept until it comes
     scopes: BTreeMap<String, Scope>,
@@ -505,7 +533,7 @@ fn ticket_value(sc: &Scope, t: &Machine, g: &Ev) -> Value {
             ("body", s(&g.rest)),
             ("reporter", s(&g.author)),
             ("owner", s(Some(g.get("owner")).filter(|k| is_id(k)).unwrap_or(""))),
-            ("assignee", s(t.assignee(None))),
+            ("assignee", s(t.assignee(None).unwrap_or(""))),
             ("status", s(t.status())),
             ("comments", count("comment")),
             ("links", count("link")),
@@ -538,9 +566,12 @@ fn publish(key: &str, sm: Option<&str>, parents: Vec<String>, body: String) -> R
     node_publish(key.to_string(), sm, parents, body.into_bytes())
 }
 
+/// The key an event is signed with, by name
 fn signer(as_runner: bool) -> &'static str {
     if as_runner {
         RUNNER_KEY
+    } else if STATE.is_set() && STATE.with(|st| st.coordinator.is_some()) {
+        COORDINATOR_KEY
     } else {
         KEY
     }
@@ -550,7 +581,7 @@ fn heads(m: &Machine) -> Vec<String> {
     m.heads.iter().take(MAX_PARENTS).cloned().collect()
 }
 
-/// Of a project this key (mine, or my runner's) may write in
+/// Of a project this key (mine, my coordinator's or my runner's) may write in
 fn in_project<T>(project: &str, who: &str, f: impl FnOnce(&State, &Scope) -> Result<T, String>) -> Result<T, String> {
     set_up()?;
     STATE.with(|st| {
@@ -560,7 +591,8 @@ fn in_project<T>(project: &str, who: &str, f: impl FnOnce(&State, &Scope) -> Res
             return Err(if who == st.me {
                 format!("you aren't a member of {}", name)
             } else {
-                format!("the runner isn't a member of {}: `ntwk-tickets project add {} {}` adds it", name, &project[..12], who)
+                let whose = if st.coordinator.as_deref() == Some(who) { "coordinator" } else { "runner" };
+                format!("the {} isn't a member of {}: `ntwk-tickets project add {} {}` adds it", whose, name, &project[..12], who)
             });
         }
         f(st, sc)
@@ -604,7 +636,7 @@ fn setup(node: String, watcher: String) -> Value {
     string((|| {
         node_use(node)?;
         let me = node_key(KEY.to_string())?;
-        STATE.set(State { me: me.clone(), scopes: BTreeMap::new(), asked: BTreeMap::new() });
+        STATE.set(State { me: me.clone(), coordinator: None, scopes: BTreeMap::new(), asked: BTreeMap::new() });
         // every event from the first, and the ones still to come
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
@@ -624,6 +656,31 @@ fn my_key() -> String {
 #[export(name = "ntwk:tickets/rules.me")]
 fn me() -> String {
     my_key()
+}
+
+/// Sign everything from now on with the coordinator's key, made if there's none yet
+#[export(name = "ntwk:tickets/rules.as-coordinator")]
+fn as_coordinator() -> Value {
+    string((|| {
+        set_up()?;
+        let key = node_key(COORDINATOR_KEY.to_string())?;
+        STATE.with_mut(|st| st.coordinator = Some(key.clone()));
+        Ok(key)
+    })())
+}
+
+#[export(name = "ntwk:tickets/rules.writer")]
+fn writer() -> String {
+    who_writes()
+}
+
+/// The coordinator, if it signs, or me
+fn who_writes() -> String {
+    if STATE.is_set() {
+        STATE.with(|st| st.coordinator.clone().unwrap_or_else(|| st.me.clone()))
+    } else {
+        String::new()
+    }
 }
 
 #[export(name = "ntwk:tickets/rules.projects")]
@@ -666,7 +723,12 @@ fn start(name: String, members: Vec<String>) -> Value {
             a_key(m)?;
             body.push_str(&format!("member {}\n", m));
         }
-        publish(KEY, None, Vec::new(), format!("{}nonce {:016x}\n", body, random_u64()))
+        // the coordinator's syncs through my nodes, so I'm in it too
+        let me = my_key();
+        if who_writes() != me && !members.contains(&me) {
+            body.push_str(&format!("member {}\n", me));
+        }
+        publish(signer(false), None, Vec::new(), format!("{}nonce {:016x}\n", body, random_u64()))
     })())
 }
 
@@ -674,15 +736,15 @@ fn start(name: String, members: Vec<String>) -> Value {
 fn add(project: String, key: String) -> Value {
     string((|| {
         a_key(&key)?;
-        let parents = in_project(&project, &my_key(), |_, sc| if sc.members.contains(&key) { Err("it's a member already".to_string()) } else { Ok(heads(&sc.project)) })?;
-        publish(KEY, Some(&project), parents, format!("kind add\nkey {}\n", key))
+        let parents = in_project(&project, &who_writes(), |_, sc| if sc.members.contains(&key) { Err("it's a member already".to_string()) } else { Ok(heads(&sc.project)) })?;
+        publish(signer(false), Some(&project), parents, format!("kind add\nkey {}\n", key))
     })())
 }
 
 #[export(name = "ntwk:tickets/rules.remove")]
 fn remove(project: String, key: String) -> Value {
     string((|| {
-        let parents = in_project(&project, &my_key(), |_, sc| {
+        let parents = in_project(&project, &who_writes(), |_, sc| {
             if !sc.members.contains(&key) {
                 return Err("it isn't a member".to_string());
             }
@@ -691,7 +753,7 @@ fn remove(project: String, key: String) -> Value {
             }
             Ok(heads(&sc.project))
         })?;
-        publish(KEY, Some(&project), parents, format!("kind remove\nkey {}\n", key))
+        publish(signer(false), Some(&project), parents, format!("kind remove\nkey {}\n", key))
     })())
 }
 
@@ -720,7 +782,7 @@ fn status(ticket: String, status: String) -> Value {
         if !STATUSES.contains(&status.as_str()) {
             return Err(format!("a status is one of {}", STATUSES.join(", ")));
         }
-        write(&ticket, KEY, true, "status", &format!("status {}\n", status))
+        write(&ticket, signer(false), true, "status", &format!("status {}\n", status))
     })())
 }
 
@@ -729,8 +791,8 @@ fn assign(ticket: String, key: String) -> Value {
     string((|| {
         a_key(&key)?;
         // its node wouldn't get the ticket
-        in_ticket(&ticket, &my_key(), true, |_, sc, _| if sc.members.contains(&key) { Ok(()) } else { Err(format!("{} isn't a member of its project: add it first", &key[..8])) })?;
-        write(&ticket, KEY, true, "assign", &format!("key {}\n", key))
+        in_ticket(&ticket, &who_writes(), true, |_, sc, _| if sc.members.contains(&key) { Ok(()) } else { Err(format!("{} isn't a member of its project: add it first", &key[..8])) })?;
+        write(&ticket, signer(false), true, "assign", &format!("key {}\n", key))
     })())
 }
 
@@ -799,18 +861,25 @@ fn noted(msg: Vec<u8>) -> Value {
             let of_project = matches!(ev.kind.as_str(), "project" | "add" | "remove");
             if !of_project {
                 let sm = ev.sm.clone();
-                sc.tickets.entry(sm.clone()).or_insert_with(|| Machine::new(&sm)).take(ev);
+                sc.tickets.entry(sm.clone()).or_insert_with(|| Machine::new(&sm)).take(ev, &sc.ever);
                 continue;
             }
             let was_here = sc.here();
-            sc.project.take(ev);
+            sc.project.take(ev, &sc.ever);
             if !sc.here() {
                 continue;
             }
             let members = sc.project.members(None);
             policy |= !was_here || members != sc.members;
             sc.members = members;
-            sc.ever = sc.project.ever();
+            let ever = sc.project.ever();
+            let new: BTreeSet<String> = ever.difference(&sc.ever).cloned().collect();
+            if !new.is_empty() {
+                for t in sc.tickets.values_mut() {
+                    t.judge_again(&new, &ever);
+                }
+            }
+            sc.ever = ever;
             sc.via.clear();
         }
     });

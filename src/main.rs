@@ -24,6 +24,7 @@ const USAGE: &str = "usage: ntwk-tickets keep                  a node that stays
          projects
          project new <name> [member...]     members are keys
          project add|remove <project> <key>
+         project add --all <key>            to every project
          project join <project id> <key>    a project someone added you to, through a member's key
          new [--as runner] [--parent <ticket>] <project> <title> [body...]
          ls [--project <project>] [--status <status>] [--assignee <key|me>] [--parent <ticket>]
@@ -37,6 +38,9 @@ const USAGE: &str = "usage: ntwk-tickets keep                  a node that stays
                                             a PR, a branch, an agent, another ticket. As runner:
                                             signed by this machine's runner, for its agent
                                             (a new ticket too, which you then own)
+       each with [--as coordinator]: signed by the agent that coordinates the others for you, with
+       a key of its own, made the first time (`me --as coordinator` prints it, to add it by). `me`
+       as a member or assignee is you all the same
        each with [--json] and [--timeout <seconds>] (60). Options go before a body or a comment
        (`--` ends them). A ticket goes by t- and the start of its id; a project by its name or the
        start of its id; a member by the start of their key. Exits 0 when done, 1 if it failed, 2 if
