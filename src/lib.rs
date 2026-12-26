@@ -50,6 +50,8 @@ pub struct Ticket {
     pub body: String,
     /// who opened it: a key
     pub reporter: String,
+    /// whose runner opened it, if one did: a key. They run it as its reporter does
+    pub owner: Option<String>,
     /// who's to do it: a key
     pub assignee: Option<String>,
     /// one of [`STATUSES`]
@@ -91,7 +93,7 @@ pub struct Options {
     pub sync: String,
     /// where the cores on this machine list themselves (none: not listed, and finding no one)
     pub peers_dir: Option<PathBuf>,
-    /// to sign its comments and links as this machine's runner (whose key, `ntwk-runner`, is among
+    /// to sign its comments, links and new tickets as this machine's runner (whose key, `ntwk-runner`, is among
     /// yours), for one of its agents; whatever else it writes is yours
     pub as_runner: bool,
 }
@@ -289,6 +291,7 @@ impl App {
                     title: string(field(t, "title")),
                     body: string(field(t, "body")),
                     reporter: string(field(t, "reporter")),
+                    owner: Some(string(field(t, "owner"))).filter(|o| !o.is_empty()),
                     assignee: Some(string(field(t, "assignee"))).filter(|a| !a.is_empty()),
                     status: string(field(t, "status")),
                     comments: u32_of(field(t, "comments")),
@@ -352,7 +355,7 @@ impl App {
 
     /// The same, as part of another ticket of the project (its id; empty: of none)
     pub async fn open_under(&self, project: &str, title: &str, body: &str, parent: &str) -> Result<String, String> {
-        self.call("open", vec![s(project), s(title), s(body), s(parent)]).await.map(text)
+        self.call("open", vec![s(project), s(title), s(body), s(parent), Value::Bool(self.as_runner)]).await.map(text)
     }
 
     /// One of [`STATUSES`]

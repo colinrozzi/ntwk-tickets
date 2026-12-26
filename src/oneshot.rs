@@ -5,15 +5,17 @@
 //! another node has it. stdout is the answer (a table, a ticket, or JSON), stderr is everything else.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ntwk_tickets::names::{find_key, find_project, find_ticket};
 use ntwk_tickets::{App, Change, Options, Project, Ticket, STATUSES, UNLISTED};
 
+use crate::merged::{ask_all, finished, prs, since_finished, Pr};
 use crate::{home, USAGE};
 
-pub const COMMANDS: [&str; 10] = ["me", "projects", "project", "new", "ls", "show", "status", "assign", "comment", "link"];
+pub const COMMANDS: [&str; 11] = ["me", "projects", "project", "new", "ls", "show", "status", "assign", "comment", "link", "merged"];
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -61,12 +63,12 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
         match arg {
             "--" => options = false,
             "--json" => a.json = true,
-            "--project" if command == "ls" => a.project = Some(value()?),
+            "--project" if matches!(command, "ls" | "merged") => a.project = Some(value()?),
             "--status" if command == "ls" => a.status = Some(value()?),
             "--assignee" if command == "ls" => a.assignee = Some(value()?),
             "--parent" if matches!(command, "ls" | "new") => a.parent = Some(value()?),
-            // what an agent says and links. Status and assignee are a person's to set
-            "--as" if matches!(command, "comment" | "link") => match value()?.as_str() {
+            // what an agent says, links and opens. Status and assignee are a person's to set
+            "--as" if matches!(command, "comment" | "link" | "new") => match value()?.as_str() {
                 "runner" => a.as_runner = true,
                 who => return Err(format!("--as is runner, not {who}")),
             },
@@ -79,7 +81,7 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
     }
     let words: Vec<&str> = a.words.iter().map(|w| w.as_str()).collect();
     let right = match (command, words.as_slice()) {
-        ("me" | "projects" | "ls", []) | ("show", [_]) | ("status" | "assign" | "link", [_, _]) => true,
+        ("merged", _) | ("me" | "projects" | "ls", []) | ("show", [_]) | ("status" | "assign" | "link", [_, _]) => true,
         ("project", ["new", _, ..] | ["add" | "remove" | "join", _, _]) => true,
         ("new" | "comment", [_, _, ..]) => true,
         _ => false,
@@ -168,6 +170,9 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
     if alone {
         return Err(Failed::Alone("no other node is up here".to_string()));
     }
+    if command == "merged" {
+        return merged(&app, args, &now).await;
+    }
     // what's written: its project and the event; and what to show for it. No event: it was so already
     let me = app.key().to_string();
     let (project, event, answer) = match (command, words.as_slice()) {
@@ -234,12 +239,10 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
         _ => return Err(format!("{command}: wrong arguments").into()),
     };
     if let Some(event) = event {
-        now("it's written, but no other node has said it has it. It's kept here, and goes out with a later command");
+        now(WRITTEN);
         // a project that's new to my nodes has to reach one of them, not only its other members'
         let whose = (command == "project" && matches!(words[0], "new" | "join")).then_some(me.as_str());
-        while !app.reached(&project, &event, whose).await? {
-            tokio::time::sleep(POLL).await;
-        }
+        reach(&app, &project, &event, whose).await?;
     }
     match answer {
         Answer::Project(id) => {
@@ -252,6 +255,83 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Why a command that has written something is still here
+const WRITTEN: &str = "it's written, but no other node has said it has it. It's kept here, and goes out with a later command";
+
+/// Wait until another node has an event of a project: one with this key, or any if none
+async fn reach(app: &App, project: &str, event: &str, whose: Option<&str>) -> Result<(), String> {
+    while !app.reached(project, event, whose).await? {
+        tokio::time::sleep(POLL).await;
+    }
+    Ok(())
+}
+
+/// Make done each unfinished ticket that has a PR merged and none still open, of these or of all,
+/// saying so in a comment. Both are signed by me, so only the tickets I run
+async fn merged(app: &App, args: &Args, now: &impl Fn(&str)) -> Result<(), Failed> {
+    let projects = app.projects().await?;
+    let project = args.project.as_deref().map(|p| find_project(&projects, p)).transpose()?;
+    let mut tickets = app.tickets().await?;
+    let named: Vec<String> = args.words.iter().map(|w| find_ticket(&tickets, w).map(|t| t.id.clone())).collect::<Result<_, _>>()?;
+    tickets.retain(|t| !finished(&t.status) && (named.is_empty() || named.contains(&t.id)) && project.is_none_or(|p| p.id == t.project_id));
+    sort(&mut tickets);
+    let mut linking = Vec::new();
+    for t in tickets {
+        let changes = app.changes(&t.id).await?;
+        let prs = prs(since_finished(&changes));
+        if !prs.is_empty() {
+            linking.push((t, prs));
+        }
+    }
+    now("asking gh about the PRs. Nothing was written");
+    let said = ask_all(linking.iter().flat_map(|(_, prs)| prs.clone()).collect::<BTreeSet<_>>()).await;
+
+    let (mut done, mut failed) = (Vec::new(), 0);
+    for (t, prs) in &linking {
+        let (mut merged, mut open, mut unknown) = (Vec::new(), Vec::new(), false);
+        for pr in prs {
+            match said.get(pr) {
+                Some(Ok(Pr::Merged(by))) => merged.push(format!("{pr} was merged{}", by.as_ref().map_or(String::new(), |b| format!(" by {b}")))),
+                Some(Ok(Pr::Open)) => open.push(pr.as_str()),
+                Some(Ok(Pr::Closed)) => {}
+                other => {
+                    let why = other.and_then(|r| r.as_ref().err()).map_or("gh didn't answer", |e| e);
+                    eprintln!("ntwk-tickets: {} is left as it is: {pr}: {}", t.name, line(why));
+                    unknown = true;
+                }
+            }
+        }
+        if unknown {
+            failed += 1;
+            continue;
+        }
+        if merged.is_empty() {
+            continue;
+        }
+        if !open.is_empty() {
+            eprintln!("ntwk-tickets: {} isn't done yet: still open: {}", t.name, open.join(", "));
+            continue;
+        }
+        if ![Some(&t.reporter), t.owner.as_ref(), t.assignee.as_ref()].contains(&Some(&app.key().to_string())) {
+            eprintln!("ntwk-tickets: {} has its PRs merged, but isn't yours to make done: only its reporter, its owner and its assignee may", t.name);
+            continue;
+        }
+        others_up(app, &t.project_id, &t.project).await?;
+        now(WRITTEN);
+        // the reason first: if this stops between the two, the next time still finds it to do
+        let why = app.comment(&t.id, &format!("Done, by `ntwk-tickets merged`:\n{}", merged.join("\n"))).await?;
+        reach(app, &t.project_id, &why, None).await?;
+        let status = app.set_status(&t.id, "done").await?;
+        reach(app, &t.project_id, &status, None).await?;
+        done.extend(app.ticket(&t.id).await?.map(|(t, _)| t));
+    }
+    print(args.json, &done, || done.iter().for_each(print_ticket))?;
+    match failed {
+        0 => Ok(()),
+        n => Err(format!("couldn't ask about the PRs of {n} of the tickets").into()),
+    }
 }
 
 /// Another node of mine is up: only they take up a project that's new
@@ -380,6 +460,9 @@ async fn show(app: &App, name: &str, json: bool) -> Result<(), String> {
         let t = &whole.ticket;
         println!("{}  {}", t.name, line(&t.title));
         println!("{} in {}, by {}, {}", t.status, line(&t.project), who(&t.reporter), t.assignee.as_deref().map_or("for no one".to_string(), |a| format!("for {}", who(a))));
+        if let Some(o) = &t.owner {
+            println!("opened by {}, a runner of {}", who(&t.reporter), who(o));
+        }
         if let Some(p) = &parent {
             println!("part of {}  {}", p.name, line(&p.title));
         }
@@ -424,6 +507,10 @@ mod tests {
         assert_eq!((a.project.as_deref(), a.status.as_deref(), a.assignee.as_deref()), (Some("p"), Some("done"), Some("me")));
         let a = parse("comment", &["--as", "runner", "t-123456", "it's", "--as", "it was"]).unwrap();
         assert_eq!((a.as_runner, words(&a)), (true, vec!["t-123456", "it's", "--as", "it was"]));
+        let a = parse("new", &["--as", "runner", "p", "title", "it", "--as", "was"]).unwrap();
+        assert_eq!((a.as_runner, words(&a)), (true, vec!["p", "title", "it", "--as", "was"]));
+        let a = parse("merged", &["--project", "p", "t-123456", "t-654321"]).unwrap();
+        assert_eq!((a.project.as_deref(), words(&a)), (Some("p"), vec!["t-123456", "t-654321"]));
         assert_eq!(parse("new", &["--parent", "t-123456", "p", "title"]).unwrap().parent.as_deref(), Some("t-123456"));
     }
 
@@ -445,6 +532,7 @@ mod tests {
             ("link", vec!["t-123456", "a", "b"]),
             ("status", vec!["t-123456", "done", "--timeout", "0"]),
             ("status", vec!["--as", "runner", "t-123456", "done"]),
+            ("merged", vec!["--as", "runner"]),
             ("comment", vec!["--as", "me", "t-123456", "hi"]),
             ("show", vec!["--parent", "t-123456", "t-654321"]),
         ] {

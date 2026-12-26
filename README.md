@@ -31,13 +31,14 @@ ntwk-tickets ls --project ntwk --status open --json
 | `project new <name> [member...]` | start one; you're a member |
 | `project add\|remove <project> <key>` | |
 | `project join <project id> <key>` | a project someone added you to, through a member's key |
-| `new [--parent <ticket>] <project> <title> [body...]` | open a ticket, perhaps as part of another of the project |
+| `new [--as runner] [--parent <ticket>] <project> <title> [body...]` | open a ticket, perhaps as part of another of the project |
 | `ls [--project <p>] [--status <s>] [--assignee <key\|me>] [--parent <ticket>]` | |
 | `show <ticket>` | with its parts, and all that happened to it: its comments, links, statuses and assignees |
 | `status <ticket> <status>` | `open`, `in-progress`, `done` or `closed` |
 | `assign <ticket> <key\|me>` | |
 | `comment [--as runner] <ticket> <text...>` | as runner: signed by this machine's runner, for its agent (see Who signs) |
 | `link [--as runner] <ticket> <url-or-ref>` | a PR, a branch, an agent, another ticket |
+| `merged [--project <p>] [<ticket>...]` | make the tickets whose PRs are merged `done` (see Done when it's merged) |
 | `keep` | stay up, for the others to sync with |
 
 Each is a node of its own for a moment: it takes a free home (locked, so any number run at once),
@@ -69,9 +70,9 @@ A **ticket**:
 
 | event | written by | says |
 |---|---|---|
-| `ticket` (the genesis) | a member of the project | project, title, body; the ticket it's part of, if any (`parent`) |
-| `status` | its reporter or its assignee | `open`, `in-progress`, `done` or `closed` |
-| `assign` | its reporter or its assignee | who: a member's key (a person's, or a runner's for its agents) |
+| `ticket` (the genesis) | a member of the project | project, title, body; the ticket it's part of, if any (`parent`); whose runner opened it, if one did (`owner`) |
+| `status` | its reporter, its owner or its assignee | `open`, `in-progress`, `done` or `closed` |
+| `assign` | its reporter, its owner or its assignee | who: a member's key (a person's, or a runner's for its agents) |
 | `comment` | any member | text |
 | `link` | any member | a PR, a branch, an agent, another ticket |
 
@@ -93,6 +94,10 @@ A **ticket**:
 - **Parts:** a ticket says which it's part of when it's opened, and for good. The parent says nothing: its
   parts are the tickets of its project that name it. A parent is another machine, so it isn't judged: one
   that hasn't come, or that's elsewhere, takes nothing from the ticket.
+- **Owners:** a runner may open a ticket, but not set a status or an assignee (see Who signs). So one it
+  opens names the person whose runner it is as its owner, for good, and they run it as if they had opened
+  it, whoever it's given to. A node from before owners shows such a ticket, but not what its owner made of
+  it: update every machine's `ntwk-tickets` before runners open any.
 - **Syncing:** a project and all its tickets sync as one scope, so a thousand tickets in step cost one
   exchange; each of a ticket's events names its project for this. A project syncs with its members'
   nodes, who prove their key, and your own nodes sync every project with each other. A removed member's
@@ -110,6 +115,7 @@ You sign as yourself, with `ntwk-me`. What an agent says on a ticket, its runner
 ```sh
 ntwk-tickets comment --as runner t-3f9a2c Done: it was the timer.
 ntwk-tickets link --as runner t-3f9a2c https://github.com/colinrozzi/ntwk/pull/12
+ntwk-tickets new --as runner --parent t-3f9a2c ntwk "The timer drifts" Seen while fixing this one.
 ```
 
 - The key is `$NTWK_KEYS/ntwk-runner.key`, on the runner's machine, where its agents are. With none there
@@ -118,8 +124,29 @@ ntwk-tickets link --as runner t-3f9a2c https://github.com/colinrozzi/ntwk/pull/1
   the answer is the command that adds it.
 - Only the event is signed with it. The node is still yours, and syncs as `ntwk-me`, so a runner needs no
   home or node of its own here, and a keeper needs nothing new.
-- Only a comment or a link: a ticket's status and assignee stay a person's to set. This keeps the record
-  straight, and keeps nothing in: an agent on your machine can reach your key too.
+- A ticket it opens has the runner as its reporter and you as its owner, so you can give it to someone and
+  close it. `show` says both.
+- Only a comment, a link or a new ticket: a ticket's status and assignee stay a person's to set. This keeps
+  the record straight, and keeps nothing in: an agent on your machine can reach your key too.
+
+## Done when it's merged
+
+```sh
+ntwk-tickets merged                 # every unfinished ticket; or --project ntwk, or t-3f9a2c t-81d0e4
+```
+
+asks GitHub, with `gh` (on your PATH, logged in), about the PRs those tickets link. A ticket with one merged,
+and none still open, gets a comment that says which PRs were merged and by whom on GitHub, and is made
+`done`. Whoever runs the command signs both, so it does this for the tickets they run, and there's no
+`--as runner`: merging was a person's call, and so is running this. Run it after merging, or every so
+often: nothing here watches GitHub by itself.
+
+- A PR closed without being merged doesn't count, and doesn't hold a ticket up. One still open does, and
+  stderr says so.
+- Any linked PR counts, whoever linked it and why, so point to one that's only related in a comment.
+- A ticket opened again is done by the PRs linked since, not by the ones it had.
+- It prints the tickets it finished. If a PR couldn't be asked about, its ticket is left, the others are
+  done all the same, and it exits 1.
 
 ## With agents
 
@@ -128,8 +155,9 @@ apps don't know each other: each runs the other's commands, and each record name
 
 - The agent's start says `for <ticket id>`, for good. Here, whoever hands it over links `agent:<id>`, makes
   the ticket `in-progress` and assigns the runner's key. They sign that, as themselves: only a ticket's
-  reporter or its assignee may set those two.
-- The agent comments, and links its branch or PR, `--as runner`.
+  reporter, owner or assignee may set those two.
+- The agent comments, links its branch or PR, and opens tickets for what else it finds, `--as runner`.
+- Once its PR is merged, `ntwk-tickets merged` makes the ticket `done`.
 - A ticket's agents are a query: `ntwk-agents ls --json`, those whose `for` is its id. So are its parts:
   `ntwk-tickets ls --parent <ticket> --json`, or `children` in `show --json`.
 
@@ -189,7 +217,7 @@ app/     tickets-app, the root actor: spawns the node and the core, and restarts
 rules/   tickets-rules, a package: the events, their order, who may write each, the sync policy
 core/    tickets-core's entry: composed with tickets-rules, ntwk-sync and ntwk-client into one actor
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App: running it, calling the core),
-         names.rs (short names), oneshot.rs (the commands), main.rs
+         names.rs (short names), oneshot.rs (the commands), merged.rs (what `merged` asks of gh), main.rs
 tests/   core.rs, apps syncing; commands.rs, the binary's commands against a keeper
 ```
 

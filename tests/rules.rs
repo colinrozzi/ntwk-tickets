@@ -192,3 +192,22 @@ async fn a_parent_is_kept_as_it_was_written_and_never_costs_a_ticket() {
     let parents: Vec<(&str, Option<&str>)> = tickets.iter().map(|(t, _)| (t.title.as_str(), t.parent.as_deref())).collect();
     assert_eq!(parents, [("a", None), ("b", Some(top.as_str())), ("c", Some(gone.as_str())), ("d", None)]);
 }
+
+/// A ticket a runner opened says whose runner it is, and that person runs it too: for good, as it's
+/// in the genesis, and no one else does by saying so later
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tickets_owner_runs_it_whoever_it_is_given_to() {
+    let (me, runner, member) = (Who::new(1), Who::new(2), Who::new(3));
+    let mut s = Store::default();
+    let p = s.write(&me, None, &[], &format!("kind project\nname p\nmember {}\nmember {}\nnonce 1\n", runner.key(), member.key()));
+    let t = s.write(&runner, None, &[], &format!("kind ticket\nproject {p}\nowner {}\ntitle t\nnonce 1\n\n", me.key()));
+    let x = s.write(&me, Some(&t), &[&t], &format!("kind assign\nproject {p}\nkey {}\n", runner.key()));
+    let x = s.write(&member, Some(&t), &[&x], &format!("kind comment\nproject {p}\nowner {}\n\nmine", member.key()));
+    let x = s.write(&member, Some(&t), &[&x], &format!("kind status\nproject {p}\nowner {}\nstatus closed\n", member.key()));
+    s.write(&me, Some(&t), &[&x], &format!("kind status\nproject {p}\nstatus done\n"));
+
+    let (_, tickets) = read(&s, &p).await;
+    let (ticket, changes) = &tickets[0];
+    assert_eq!((ticket.status.as_str(), &ticket.reporter, ticket.assignee.as_ref()), ("done", &runner.key(), Some(&runner.key())));
+    assert_eq!(texts(changes), [runner.key().as_str(), "mine", "done"]);
+}

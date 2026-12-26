@@ -233,7 +233,7 @@ async fn someone_else_joins_with_their_own_keeper() {
     them.ok(&["comment", name, "hi"]).await;
     let o = them.cmd(&["status", name, "done"]).await;
     assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("only its reporter and its assignee"), "{o:?}");
+    assert!(err(&o).contains("only its reporter, its owner and its assignee"), "{o:?}");
     // the comment got to one of their nodes or mine, and from there to the other
     for _ in 0..50 {
         if me.json(&["show", name]).await["comments"] == 1 {
@@ -326,4 +326,127 @@ async fn a_runner_signs_what_its_agents_say_once_it_is_a_member() {
     // a ticket's status and whose it is stay a person's
     let (s, a) = tokio::join!(me.cmd(&["status", "--as", "runner", name, "done"]), me.cmd(&["assign", "--as", "runner", name, "me"]));
     assert_eq!((s.status.code(), a.status.code()), (Some(2), Some(2)));
+}
+
+impl Someone<'_> {
+    /// A runner's key among theirs, made as someone's own is, and a member of a project: the key
+    async fn runner_in(&self, project: &str) -> String {
+        let other = Someone { world: self.world, name: "runner" };
+        let runner = other.ok(&["me"]).await;
+        std::fs::copy(self.world.at("runner/keys/ntwk-me.key"), self.world.at(self.name).join("keys/ntwk-runner.key")).unwrap();
+        self.ok(&["project", "add", project, &runner]).await;
+        runner
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runner_opens_tickets_which_its_person_runs() {
+    let w = World::new();
+    let me = w.me();
+    let _k = me.keep().await;
+    me.ok(&["project", "new", "ntwk"]).await;
+    let top = me.json(&["new", "ntwk", "the whole"]).await;
+    let name = text(&top["name"]);
+    let runner = me.runner_in("ntwk").await;
+    me.ok(&["project", "new", "other"]).await;
+
+    let t = me.json(&["new", "--as", "runner", "--parent", name, "ntwk", "a follow-up", "seen", "--as", "I went"]).await;
+    let mine = text(&top["reporter"]);
+    assert_eq!((text(&t["reporter"]), text(&t["owner"]), text(&t["parent"]), text(&t["body"])), (runner.as_str(), mine, text(&top["id"]), "seen --as I went"));
+    assert_eq!(top["owner"], Value::Null, "one I opened is mine as its reporter");
+    let follow = text(&t["name"]);
+    let shown = me.ok(&["show", follow]).await;
+    assert!(shown.contains(&format!("opened by {}, a runner of {}", &runner[..8], &mine[..8])), "{shown}");
+
+    // a project the runner isn't in takes none from it, and it says what to run
+    let o = me.cmd(&["new", "--as", "runner", "other", "x"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("ntwk-tickets project add"), "{o:?}");
+
+    // I hand it over and finish it, though I neither opened it nor am its assignee
+    me.ok(&["assign", follow, &runner[..8]]).await;
+    assert!(me.ok(&["status", follow, "done"]).await.contains("done"));
+    let whole = me.json(&["show", follow]).await;
+    assert!(whole["changes"].as_array().unwrap().iter().all(|c| c["author"] == mine), "{whole}");
+}
+
+/// A `gh` of the test's: it answers from a file for each PR's number, and fails for one that has none
+struct Gh(PathBuf);
+
+impl Gh {
+    fn new(w: &World) -> Gh {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = w.at("gh");
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = format!("#!/bin/sh\ncat '{}'/pr-\"${{3##*/}}\" 2>/dev/null || {{ echo 'no such PR' >&2; exit 1; }}\n", dir.display());
+        std::fs::write(dir.join("gh"), script).unwrap();
+        std::fs::set_permissions(dir.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        Gh(dir)
+    }
+
+    fn pr(&self, n: u32, state: &str) {
+        let by = if state == "MERGED" { serde_json::json!({"login": "someone"}) } else { Value::Null };
+        std::fs::write(self.0.join(format!("pr-{n}")), serde_json::json!({"state": state, "mergedBy": by}).to_string()).unwrap();
+    }
+
+    async fn merged(&self, who: &Someone<'_>, args: &[&str]) -> Output {
+        let mut all = vec!["merged", "--timeout", "300"];
+        all.extend(args);
+        let path = format!("{}:{}", self.0.display(), std::env::var("PATH").unwrap());
+        let c = who.command(&all).env("PATH", path).spawn().unwrap();
+        tokio::task::spawn_blocking(move || c.wait_with_output().unwrap()).await.unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ticket_is_done_once_its_prs_are_merged() {
+    let w = World::new();
+    let me = w.me();
+    let _k = me.keep().await;
+    me.ok(&["project", "new", "ntwk"]).await;
+    let runner = me.runner_in("ntwk").await;
+    let gh = Gh::new(&w);
+    let pr = |n: u32| format!("https://github.com/o/r/pull/{n}");
+    let t = me.json(&["new", "ntwk", "in two repos"]).await;
+    let (name, mine) = (text(&t["name"]), text(&t["reporter"]));
+    let other = me.json(&["new", "--as", "runner", "ntwk", "a runner's"]).await;
+    let theirs = text(&other["name"]);
+    me.ok(&["new", "ntwk", "with no PR"]).await;
+    me.ok(&["link", "--as", "runner", name, &pr(1)]).await;
+    me.ok(&["link", "--as", "runner", name, &format!("{}/files", pr(2))]).await;
+    me.ok(&["link", name, "r@a-branch"]).await;
+    me.ok(&["assign", name, &runner[..8]]).await;
+
+    // one of its two is still open
+    gh.pr(1, "MERGED");
+    gh.pr(2, "OPEN");
+    let o = gh.merged(&me, &["--json"]).await;
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "[]"), "{o:?}");
+    assert!(err(&o).contains(name) && err(&o).contains(&pr(2)), "{o:?}");
+
+    // both are; and one that can't be asked about doesn't keep that from it, but is said
+    gh.pr(2, "MERGED");
+    me.ok(&["link", "--as", "runner", theirs, &pr(3)]).await;
+    let o = gh.merged(&me, &[]).await;
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert!(out(&o).starts_with(&format!("{name}  done")) && out(&o).lines().count() == 1, "{o:?}");
+    assert!(err(&o).contains("no such PR") && err(&o).contains(&pr(3)), "{o:?}");
+    let last = |v: &Value| v["changes"].as_array().unwrap().iter().rev().take(2).map(|c| ["kind", "text", "author"].map(|f| text(&c[f]).to_string())).collect::<Vec<_>>();
+    let l = last(&me.json(&["show", name]).await);
+    assert_eq!((l[0].clone(), l[1][0].as_str(), l[1][2].as_str()), (["status", "done", mine].map(String::from), "comment", mine));
+    assert!(l[1][1].contains(&pr(1)) && l[1][1].contains(&pr(2)) && l[1][1].contains("merged by someone"), "{l:?}");
+
+    // opened again, it's what comes after that counts
+    me.ok(&["status", name, "open"]).await;
+    gh.pr(3, "CLOSED");
+    let o = gh.merged(&me, &["--json"]).await;
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(0), "[]"), "neither the old PRs nor one closed unmerged: {o:?}");
+    gh.pr(4, "MERGED");
+    me.ok(&["link", name, &pr(4)]).await;
+    // a runner's, too, with another PR after the one that came to nothing; asked for by name
+    me.ok(&["link", "--as", "runner", theirs, &pr(4)]).await;
+    let o = gh.merged(&me, &[theirs]).await;
+    assert!(o.status.success() && out(&o).starts_with(&format!("{theirs}  done")) && out(&o).lines().count() == 1, "{o:?}");
+    let o = gh.merged(&me, &["--project", "ntwk"]).await;
+    assert!(o.status.success() && out(&o).starts_with(&format!("{name}  done")), "{o:?}");
 }

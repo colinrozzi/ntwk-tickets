@@ -9,11 +9,13 @@
 //   kind add\nkey <key>\n                                   a member adds a member
 //   kind remove\nkey <key>\n                                a member removes a member
 //
-//   kind ticket\nproject <id>\n[parent <id>\n]title <title>\nnonce <n>\n\n<body>   a ticket's genesis, by a
-//                                                          member; <parent>: the ticket of the
-//                                                          same project it's part of
+//   kind ticket\nproject <id>\n[parent <id>\n][owner <key>\n]title <title>\nnonce <n>\n\n<body>
+//                                                          a ticket's genesis, by a member;
+//                                                          <parent>: the ticket of the same project
+//                                                          it's part of; <owner>: whose runner
+//                                                          opened it, if one did
 //   kind status\nproject <id>\nstatus <status>\n            open, in-progress, done or closed: by its
-//                                                          reporter or its assignee
+//                                                          reporter, its owner or its assignee
 //   kind assign\nproject <id>\nkey <key>\n                  who does it: by the same
 //   kind comment\nproject <id>\n\n<text>                    by any member
 //   kind link\nproject <id>\nref <ref>\n                    by any member
@@ -31,8 +33,11 @@
 // member said stays when they go. A parent isn't judged, as it's another machine and may arrive
 // later: a ticket's children are the ones of its own project that name it.
 //
-// Everything is signed with my key, ntwk-me, but what a runner says for one of its agents (a comment
-// or a link), which is signed with the runner's own, ntwk-runner. It's judged as any key's is, so
+// A runner sets no status or assignee, so a ticket it opens names an owner, who does: the person it's
+// the runner of. It's in the genesis, so it's in the past of every event of the ticket.
+//
+// Everything is signed with my key, ntwk-me, but what a runner says for one of its agents (a comment,
+// a link or a new ticket), which is signed with the runner's own, ntwk-runner. It's judged as any key's is, so
 // the runner's must be a member. It syncs as mine: only events are signed with the runner's key.
 //
 // A project and its tickets sync as one scope, the project's id (which is why each of a ticket's
@@ -59,6 +64,8 @@ record ticket {
     body: string,
     // who opened it
     reporter: string,
+    // whose runner opened it: a key, or "" if its reporter isn't a runner
+    owner: string,
     // a key, or "" for no one
     assignee: string,
     // open, in-progress, done or closed
@@ -166,11 +173,12 @@ exports {
     ntwk:tickets/rules.start: func(name: string, members: list<string>) -> result<string, string>,
     ntwk:tickets/rules.add: func(project: string, key: string) -> result<string, string>,
     ntwk:tickets/rules.remove: func(project: string, key: string) -> result<string, string>,
-    // parent: a ticket of the same project, or ""
-    ntwk:tickets/rules.open: func(project: string, title: string, body: string, parent: string) -> result<string, string>,
+    // parent: a ticket of the same project, or "". as-runner: signed with the key ntwk-runner (if the
+    // app was given it), not mine, and owned by me
+    ntwk:tickets/rules.open: func(project: string, title: string, body: string, parent: string, as-runner: bool) -> result<string, string>,
     ntwk:tickets/rules.status: func(ticket: string, status: string) -> result<string, string>,
     ntwk:tickets/rules.assign: func(ticket: string, key: string) -> result<string, string>,
-    // as-runner: signed with the key ntwk-runner (if the app was given it), not mine
+    // as-runner: as for open
     ntwk:tickets/rules.comment: func(ticket: string, text: string, as-runner: bool) -> result<string, string>,
     ntwk:tickets/rules.link: func(ticket: string, ref: string, as-runner: bool) -> result<string, string>,
 
