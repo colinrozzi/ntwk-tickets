@@ -14,7 +14,8 @@
 //                                                          same project it's part of
 //   kind status\nproject <id>\nstatus <status>\n            open, in-progress, done or closed: by its
 //                                                          reporter or its assignee
-//   kind assign\nproject <id>\nkey <key>\n                  who does it: by the same
+//   kind assign\nproject <id>\nkey <key>\n                  who does it: by the same,
+//                                                          to someone who was ever a member
 //   kind comment\nproject <id>\n\n<text>                    by any member
 //   kind link\nproject <id>\nref <ref>\n                    by any member
 //
@@ -27,9 +28,11 @@
 // Who may write is judged by what the writer had seen (the event's ancestors), so it comes out the
 // same everywhere, whatever order events arrive in: a status by the assignee counts, even if the
 // ticket was given to someone else at the same moment. Comments, links and tickets count if their
-// author was ever a member: a project's and a ticket's events don't follow each other, and what a
-// member said stays when they go. A parent isn't judged, as it's another machine and may arrive
-// later: a ticket's children are the ones of its own project that name it.
+// author was ever a member, and an assign if who it's to was: a project's and a ticket's events don't
+// follow each other, and what a member said stays when they go. So an assign may come before the add
+// that makes it count: it's judged again when that comes. A parent isn't
+// judged, as it's another machine and may arrive later: a ticket's children are the ones of its own
+// project that name it.
 //
 // Everything is signed with my key, ntwk-me, but what a runner says for one of its agents (a comment
 // or a link), which is signed with the runner's own, ntwk-runner. It's judged as any key's is, so

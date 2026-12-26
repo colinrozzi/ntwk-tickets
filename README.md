@@ -92,6 +92,8 @@ A **ticket**:
 - **Members and tickets** are different machines, whose events don't follow each other. So comments,
   links and tickets count if their author was ever a member: what someone said stays when they go. What
   stops them after is that they're refused here, and that no member's node syncs the project with theirs.
+  In the same way an `assign` counts if the key it gives the ticket to was ever a member's, and to any
+  other it counts on no node, whoever wrote it.
 - **Parts:** a ticket says which it's part of when it's opened, and for good. The parent says nothing: its
   parts are the tickets of its project that name it. A parent is another machine, so it isn't judged: one
   that hasn't come, or that's elsewhere, takes nothing from the ticket.
