@@ -12,7 +12,7 @@ struct Peer {
 }
 
 fn options(home: &Path, keys: &Path) -> Options {
-    Options { home: home.to_path_buf(), keys: keys.to_path_buf(), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, as_runner: false }
+    Options { home: home.to_path_buf(), keys: keys.to_path_buf(), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, signs: ntwk_tickets::Signs::Me }
 }
 
 /// An app, its keys in `keys`, listed nowhere
@@ -226,4 +226,20 @@ async fn a_stopped_core_is_started_again() {
     assert!(!a.core.reached(&p, &"0".repeat(64), None).await.unwrap());
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!a.core.reached(&p, &"0".repeat(64), None).await.unwrap(), "what no one holds isn't");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_core_started_again_still_signs_as_the_coordinator() {
+    let (keys, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let app = App::run(Options { signs: ntwk_tickets::Signs::Coordinator, ..options(home.path(), keys.path()) }).await.unwrap();
+    assert_ne!(app.writer(), app.key());
+    let p = app.start("ntwk", &[]).await.unwrap();
+    project(&app, &p, 2).await;
+
+    let (old, _) = app.core().await.unwrap();
+    app.runtime().stop(old).await.unwrap();
+    until("another core", &app, || async { Ok(app.core().await.ok().filter(|(id, _)| *id != old)) }).await;
+    project(&app, &p, 2).await;
+    let t = app.open(&p, "x", "").await.unwrap();
+    assert_eq!(ticket(&app, &t, 0).await.0.reporter, app.writer());
 }

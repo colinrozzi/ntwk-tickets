@@ -1,6 +1,7 @@
 # What the tickets core runs with (the composed build/tickets-core.wasm, built into the runtime as
 # `tickets-core`). Fill in {listen}: where it syncs with other tickets cores; and {keys}: the keys it
-# may use: "ntwk-me", and to write for a runner's agents also "ntwk-runner".
+# may use: "ntwk-me", and to write for a runner's agents also "ntwk-runner",
+# or to write as the coordinator "ntwk-coordinator".
 name = "tickets-core"
 version = "0.1.0"
 package = "tickets-core"

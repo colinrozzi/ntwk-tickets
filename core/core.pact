@@ -111,6 +111,8 @@ imports {
     ntwk:tickets/rules {
         setup: func(node: string, watcher: string) -> result<string, string>,
         me: func() -> string,
+        as-coordinator: func() -> result<string, string>,
+        writer: func() -> string,
         projects: func() -> list<project>,
         tickets: func() -> list<ticket>,
         changes: func(ticket: string) -> result<list<change>, string>,
@@ -142,6 +144,8 @@ exports {
 
     // for front ends: see rules.pact
     ntwk:tickets/core.me: func() -> result<string, string>,
+    // the key that signs: mine, or the coordinator's
+    ntwk:tickets/core.writer: func() -> result<string, string>,
     ntwk:tickets/core.projects: func() -> result<list<project>, string>,
     ntwk:tickets/core.tickets: func() -> result<list<ticket>, string>,
     ntwk:tickets/core.changes: func(ticket: string) -> result<list<change>, string>,
@@ -159,6 +163,8 @@ exports {
 
     // for its host: once, the node and where to listen for peers (answers my key); then peers
     ntwk:tickets/peers.setup: func(node: string, listen: string) -> result<string, string>,
+    // after that: sign everything with the key ntwk-coordinator, not mine (answers it)
+    ntwk:tickets/peers.as-coordinator: func() -> result<string, string>,
     ntwk:tickets/peers.add-peer: func(address: string) -> result<_, string>,
     ntwk:tickets/peers.tick: func() -> result<_, string>,
     ntwk:tickets/peers.connected: func() -> result<list<connected>, string>,

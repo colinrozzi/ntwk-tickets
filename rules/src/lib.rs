@@ -52,6 +52,8 @@ fn notification(message: Vec<u8>) -> Value;
 const KEY: &str = "ntwk-me";
 /// A runner's own key: what it signs for its agents with
 const RUNNER_KEY: &str = "ntwk-runner";
+/// The key of the agent that coordinates the others for me: what it signs with
+const COORDINATOR_KEY: &str = "ntwk-coordinator";
 /// The most parents an event names
 const MAX_PARENTS: usize = 16;
 const STATUSES: [&str; 4] = ["open", "in-progress", "done", "closed"];
@@ -331,7 +333,10 @@ impl Scope {
 }
 
 struct State {
+    /// my key: my nodes know each other by it, whoever signs
     me: String,
+    /// the coordinator's key, if everything written here is signed with that
+    coordinator: Option<String>,
     /// by the project's id. Of a project whose genesis isn't here yet too: its events may be
     /// stored before it, and are kept until it comes
     scopes: BTreeMap<String, Scope>,
@@ -537,9 +542,12 @@ fn publish(key: &str, sm: Option<&str>, parents: Vec<String>, body: String) -> R
     node_publish(key.to_string(), sm, parents, body.into_bytes())
 }
 
+/// The key an event is signed with, by name
 fn signer(as_runner: bool) -> &'static str {
     if as_runner {
         RUNNER_KEY
+    } else if STATE.is_set() && STATE.with(|st| st.coordinator.is_some()) {
+        COORDINATOR_KEY
     } else {
         KEY
     }
@@ -549,7 +557,7 @@ fn heads(m: &Machine) -> Vec<String> {
     m.heads.iter().take(MAX_PARENTS).cloned().collect()
 }
 
-/// Of a project this key (mine, or my runner's) may write in
+/// Of a project this key (mine, my coordinator's or my runner's) may write in
 fn in_project<T>(project: &str, who: &str, f: impl FnOnce(&State, &Scope) -> Result<T, String>) -> Result<T, String> {
     set_up()?;
     STATE.with(|st| {
@@ -559,7 +567,8 @@ fn in_project<T>(project: &str, who: &str, f: impl FnOnce(&State, &Scope) -> Res
             return Err(if who == st.me {
                 format!("you aren't a member of {}", name)
             } else {
-                format!("the runner isn't a member of {}: `ntwk-tickets project add {} {}` adds it", name, &project[..12], who)
+                let whose = if st.coordinator.as_deref() == Some(who) { "coordinator" } else { "runner" };
+                format!("the {} isn't a member of {}: `ntwk-tickets project add {} {}` adds it", whose, name, &project[..12], who)
             });
         }
         f(st, sc)
@@ -594,7 +603,7 @@ fn setup(node: String, watcher: String) -> Value {
     string((|| {
         node_use(node)?;
         let me = node_key(KEY.to_string())?;
-        STATE.set(State { me: me.clone(), scopes: BTreeMap::new(), asked: BTreeMap::new() });
+        STATE.set(State { me: me.clone(), coordinator: None, scopes: BTreeMap::new(), asked: BTreeMap::new() });
         // every event from the first, and the ones still to come
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
@@ -614,6 +623,31 @@ fn my_key() -> String {
 #[export(name = "ntwk:tickets/rules.me")]
 fn me() -> String {
     my_key()
+}
+
+/// Sign everything from now on with the coordinator's key, made if there's none yet
+#[export(name = "ntwk:tickets/rules.as-coordinator")]
+fn as_coordinator() -> Value {
+    string((|| {
+        set_up()?;
+        let key = node_key(COORDINATOR_KEY.to_string())?;
+        STATE.with_mut(|st| st.coordinator = Some(key.clone()));
+        Ok(key)
+    })())
+}
+
+#[export(name = "ntwk:tickets/rules.writer")]
+fn writer() -> String {
+    who_writes()
+}
+
+/// The coordinator, if it signs, or me
+fn who_writes() -> String {
+    if STATE.is_set() {
+        STATE.with(|st| st.coordinator.clone().unwrap_or_else(|| st.me.clone()))
+    } else {
+        String::new()
+    }
 }
 
 #[export(name = "ntwk:tickets/rules.projects")]
@@ -656,7 +690,12 @@ fn start(name: String, members: Vec<String>) -> Value {
             a_key(m)?;
             body.push_str(&format!("member {}\n", m));
         }
-        publish(KEY, None, Vec::new(), format!("{}nonce {:016x}\n", body, random_u64()))
+        // the coordinator's syncs through my nodes, so I'm in it too
+        let me = my_key();
+        if who_writes() != me && !members.contains(&me) {
+            body.push_str(&format!("member {}\n", me));
+        }
+        publish(signer(false), None, Vec::new(), format!("{}nonce {:016x}\n", body, random_u64()))
     })())
 }
 
@@ -664,15 +703,15 @@ fn start(name: String, members: Vec<String>) -> Value {
 fn add(project: String, key: String) -> Value {
     string((|| {
         a_key(&key)?;
-        let parents = in_project(&project, &my_key(), |_, sc| if sc.members.contains(&key) { Err("it's a member already".to_string()) } else { Ok(heads(&sc.project)) })?;
-        publish(KEY, Some(&project), parents, format!("kind add\nkey {}\n", key))
+        let parents = in_project(&project, &who_writes(), |_, sc| if sc.members.contains(&key) { Err("it's a member already".to_string()) } else { Ok(heads(&sc.project)) })?;
+        publish(signer(false), Some(&project), parents, format!("kind add\nkey {}\n", key))
     })())
 }
 
 #[export(name = "ntwk:tickets/rules.remove")]
 fn remove(project: String, key: String) -> Value {
     string((|| {
-        let parents = in_project(&project, &my_key(), |_, sc| {
+        let parents = in_project(&project, &who_writes(), |_, sc| {
             if !sc.members.contains(&key) {
                 return Err("it isn't a member".to_string());
             }
@@ -681,14 +720,14 @@ fn remove(project: String, key: String) -> Value {
             }
             Ok(heads(&sc.project))
         })?;
-        publish(KEY, Some(&project), parents, format!("kind remove\nkey {}\n", key))
+        publish(signer(false), Some(&project), parents, format!("kind remove\nkey {}\n", key))
     })())
 }
 
 #[export(name = "ntwk:tickets/rules.open")]
 fn open(project: String, title: String, body: String, parent: String) -> Value {
     string((|| {
-        in_project(&project, &my_key(), |_, sc| {
+        in_project(&project, &who_writes(), |_, sc| {
             if parent.is_empty() || sc.tickets.get(&parent).map_or(false, |t| sc.shown(t).is_some()) {
                 Ok(())
             } else {
@@ -697,7 +736,7 @@ fn open(project: String, title: String, body: String, parent: String) -> Value {
         })?;
         let parent = if parent.is_empty() { String::new() } else { format!("parent {}\n", parent) };
         let title = one_line("a title", &title, MAX_LINE)?;
-        publish(KEY, None, Vec::new(), format!("kind ticket\nproject {}\n{}title {}\nnonce {:016x}\n\n{}", project, parent, title, random_u64(), body.trim()))
+        publish(signer(false), None, Vec::new(), format!("kind ticket\nproject {}\n{}title {}\nnonce {:016x}\n\n{}", project, parent, title, random_u64(), body.trim()))
     })())
 }
 
@@ -707,7 +746,7 @@ fn status(ticket: String, status: String) -> Value {
         if !STATUSES.contains(&status.as_str()) {
             return Err(format!("a status is one of {}", STATUSES.join(", ")));
         }
-        write(&ticket, KEY, true, "status", &format!("status {}\n", status))
+        write(&ticket, signer(false), true, "status", &format!("status {}\n", status))
     })())
 }
 
@@ -716,8 +755,8 @@ fn assign(ticket: String, key: String) -> Value {
     string((|| {
         a_key(&key)?;
         // its node wouldn't get the ticket
-        in_ticket(&ticket, &my_key(), true, |_, sc, _| if sc.members.contains(&key) { Ok(()) } else { Err(format!("{} isn't a member of its project: add it first", &key[..8])) })?;
-        write(&ticket, KEY, true, "assign", &format!("key {}\n", key))
+        in_ticket(&ticket, &who_writes(), true, |_, sc, _| if sc.members.contains(&key) { Ok(()) } else { Err(format!("{} isn't a member of its project: add it first", &key[..8])) })?;
+        write(&ticket, signer(false), true, "assign", &format!("key {}\n", key))
     })())
 }
 
