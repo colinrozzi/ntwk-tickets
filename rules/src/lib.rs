@@ -122,8 +122,9 @@ impl Machine {
         self.events.get(&self.id).filter(|e| e.valid && e.kind == kind)
     }
 
-    /// Take an event in, and place it and whatever waited on it, if its parents are here
-    fn take(&mut self, mut ev: Ev) {
+    /// Take an event in, and place it and whatever waited on it, if its parents are here. `ever`:
+    /// who's been a member of its project, as far as is known here (see judge_again)
+    fn take(&mut self, mut ev: Ev, ever: &BTreeSet<String>) {
         if self.events.contains_key(&ev.id) {
             return;
         }
@@ -150,7 +151,7 @@ impl Machine {
                 continue;
             }
             let depth = parents.iter().filter_map(|p| self.placed(p)).max().map_or(0, |d| d + 1);
-            let valid = self.judge(&id);
+            let valid = self.judge(&id, ever);
             let e = self.events.get_mut(&id).unwrap();
             e.depth = Some(depth);
             e.valid = valid;
@@ -165,9 +166,29 @@ impl Machine {
         }
     }
 
+    /// Judge a ticket's events again, now that these keys too have been members of its project: its
+    /// events may come before the one that made someone a member. So what counts depends on which
+    /// events are here, and not on the order they came in
+    fn judge_again(&mut self, new: &BTreeSet<String>, ever: &BTreeSet<String>) {
+        // only an assign asks who's a member, and what follows it asks who it was given to
+        if !self.order.iter().any(|(_, id)| self.events[id].kind == "assign" && new.contains(self.events[id].get("key"))) {
+            return;
+        }
+        // in order, so what an event follows is judged before it
+        let order: Vec<String> = self.order.iter().map(|(_, id)| id.clone()).collect();
+        for id in order {
+            let valid = self.judge(&id, ever);
+            self.events.get_mut(&id).unwrap().valid = valid;
+        }
+    }
+
     /// Whether an event counts, by what its author had seen: all of that is placed and judged
-    fn judge(&self, id: &str) -> bool {
+    fn judge(&self, id: &str, ever: &BTreeSet<String>) -> bool {
         let e = &self.events[id];
+        // the node has checked its signature, so it has one: but nothing below is to rest on that
+        if !is_id(&e.author) {
+            return false;
+        }
         if e.id == self.id {
             return match e.kind.as_str() {
                 "project" => !e.get("name").is_empty(),
@@ -181,7 +202,9 @@ impl Machine {
             // a ticket's events are its project's: one that names another synced with that one
             _ if self.genesis("ticket").map_or(true, |g| g.get("project") != e.get("project")) => false,
             "status" => STATUSES.contains(&e.get("status")) && self.runs(&e.author, past.as_ref()),
-            "assign" => is_id(e.get("key")) && self.runs(&e.author, past.as_ref()),
+            // to someone who was ever a member: the ticket's events don't follow the project's, so
+            // whether they were one just then isn't something every node could agree on
+            "assign" => ever.contains(e.get("key")) && self.runs(&e.author, past.as_ref()),
             "comment" => !e.rest.trim().is_empty(),
             "link" => !e.get("ref").is_empty(),
             _ => false,
@@ -254,9 +277,9 @@ impl Machine {
 
     // a ticket's
 
-    /// Who's to do it, now or as of a past
-    fn assignee<'a>(&'a self, past: Option<&'a BTreeSet<String>>) -> &'a str {
-        self.valid(past).rev().find(|e| e.kind == "assign").map_or("", |e| e.get("key"))
+    /// Who's to do it, now or as of a past. None: no one yet
+    fn assignee<'a>(&'a self, past: Option<&'a BTreeSet<String>>) -> Option<&'a str> {
+        self.valid(past).rev().find(|e| e.kind == "assign").map(|e| e.get("key"))
     }
 
     fn status(&self) -> &str {
@@ -265,7 +288,7 @@ impl Machine {
 
     /// Whether this key may set its status and assignee: its reporter, or its assignee
     fn runs(&self, key: &str, past: Option<&BTreeSet<String>>) -> bool {
-        self.events.get(&self.id).map_or(false, |g| g.author == key) || self.assignee(past) == key
+        self.events.get(&self.id).map_or(false, |g| g.author == key) || self.assignee(past) == Some(key)
     }
 }
 
@@ -504,7 +527,7 @@ fn ticket_value(sc: &Scope, t: &Machine, g: &Ev) -> Value {
             ("title", s(g.get("title"))),
             ("body", s(&g.rest)),
             ("reporter", s(&g.author)),
-            ("assignee", s(t.assignee(None))),
+            ("assignee", s(t.assignee(None).unwrap_or(""))),
             ("status", s(t.status())),
             ("comments", count("comment")),
             ("links", count("link")),
@@ -786,18 +809,25 @@ fn noted(msg: Vec<u8>) -> Value {
             let of_project = matches!(ev.kind.as_str(), "project" | "add" | "remove");
             if !of_project {
                 let sm = ev.sm.clone();
-                sc.tickets.entry(sm.clone()).or_insert_with(|| Machine::new(&sm)).take(ev);
+                sc.tickets.entry(sm.clone()).or_insert_with(|| Machine::new(&sm)).take(ev, &sc.ever);
                 continue;
             }
             let was_here = sc.here();
-            sc.project.take(ev);
+            sc.project.take(ev, &sc.ever);
             if !sc.here() {
                 continue;
             }
             let members = sc.project.members(None);
             policy |= !was_here || members != sc.members;
             sc.members = members;
-            sc.ever = sc.project.ever();
+            let ever = sc.project.ever();
+            let new: BTreeSet<String> = ever.difference(&sc.ever).cloned().collect();
+            if !new.is_empty() {
+                for t in sc.tickets.values_mut() {
+                    t.judge_again(&new, &ever);
+                }
+            }
+            sc.ever = ever;
             sc.via.clear();
         }
     });
