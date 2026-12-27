@@ -29,6 +29,8 @@ record ticket {
     body: string,
     // who opened it
     reporter: string,
+    // whose runner opened it: a key, or "" if its reporter isn't a runner
+    owner: string,
     // a key, or "" for no one
     assignee: string,
     // open, in-progress, done or closed
@@ -119,7 +121,7 @@ imports {
         start: func(name: string, members: list<string>) -> result<string, string>,
         add: func(project: string, key: string) -> result<string, string>,
         remove: func(project: string, key: string) -> result<string, string>,
-        open: func(project: string, title: string, body: string, parent: string) -> result<string, string>,
+        open: func(project: string, title: string, body: string, parent: string, as-runner: bool) -> result<string, string>,
         status: func(ticket: string, status: string) -> result<string, string>,
         assign: func(ticket: string, key: string) -> result<string, string>,
         comment: func(ticket: string, text: string, as-runner: bool) -> result<string, string>,
@@ -152,7 +154,7 @@ exports {
     ntwk:tickets/core.start: func(name: string, members: list<string>) -> result<string, string>,
     ntwk:tickets/core.add: func(project: string, key: string) -> result<string, string>,
     ntwk:tickets/core.remove: func(project: string, key: string) -> result<string, string>,
-    ntwk:tickets/core.open: func(project: string, title: string, body: string, parent: string) -> result<string, string>,
+    ntwk:tickets/core.open: func(project: string, title: string, body: string, parent: string, as-runner: bool) -> result<string, string>,
     ntwk:tickets/core.status: func(ticket: string, status: string) -> result<string, string>,
     ntwk:tickets/core.assign: func(ticket: string, key: string) -> result<string, string>,
     ntwk:tickets/core.comment: func(ticket: string, text: string, as-runner: bool) -> result<string, string>,

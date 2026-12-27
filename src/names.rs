@@ -82,7 +82,7 @@ mod tests {
 
     fn ticket(start: &str) -> Ticket {
         let id = format!("{start:0<64}");
-        Ticket { name: String::new(), id, project: String::new(), project_id: String::new(), parent: None, title: String::new(), body: String::new(), reporter: String::new(), assignee: None, status: String::new(), comments: 0, links: 0 }
+        Ticket { name: String::new(), id, project: String::new(), project_id: String::new(), parent: None, owner: None, title: String::new(), body: String::new(), reporter: String::new(), assignee: None, status: String::new(), comments: 0, links: 0 }
     }
 
     fn project(name: &str, start: &str) -> Project {

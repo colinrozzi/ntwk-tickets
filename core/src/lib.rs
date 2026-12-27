@@ -66,7 +66,7 @@ fn rules_add(project: String, key: String) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "remove")]
 fn rules_remove(project: String, key: String) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "open")]
-fn rules_open(project: String, title: String, body: String, parent: String) -> Result<String, String>;
+fn rules_open(project: String, title: String, body: String, parent: String, as_runner: bool) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "status")]
 fn rules_status(ticket: String, status: String) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "assign")]
@@ -270,8 +270,8 @@ fn remove(project: String, key: String) -> Value {
 }
 
 #[export(name = "ntwk:tickets/core.open")]
-fn open(project: String, title: String, body: String, parent: String) -> Value {
-    string(ready().and_then(|_| rules_open(project, title, body, parent)))
+fn open(project: String, title: String, body: String, parent: String, as_runner: bool) -> Value {
+    string(ready().and_then(|_| rules_open(project, title, body, parent, as_runner)))
 }
 
 #[export(name = "ntwk:tickets/core.status")]

@@ -50,6 +50,8 @@ pub struct Ticket {
     pub body: String,
     /// who opened it: a key
     pub reporter: String,
+    /// whose runner opened it, if one did: a key. They run it as its reporter does
+    pub owner: Option<String>,
     /// who's to do it: a key
     pub assignee: Option<String>,
     /// one of [`STATUSES`]
@@ -85,8 +87,8 @@ pub struct Peer {
 pub enum Signs {
     /// you, with `ntwk-me`
     Me,
-    /// comments and links by this machine's runner, for one of its agents, with `ntwk-runner`, which
-    /// has to be there; anything else by you
+    /// comments, links and new tickets by this machine's runner, for one of its agents, with
+    /// `ntwk-runner`, which has to be there; anything else by you
     Runner,
     /// everything by the agent that coordinates the others for you, with `ntwk-coordinator`, made if
     /// there's none yet
@@ -311,6 +313,7 @@ impl App {
                     title: string(field(t, "title")),
                     body: string(field(t, "body")),
                     reporter: string(field(t, "reporter")),
+                    owner: Some(string(field(t, "owner"))).filter(|o| !o.is_empty()),
                     assignee: Some(string(field(t, "assignee"))).filter(|a| !a.is_empty()),
                     status: string(field(t, "status")),
                     comments: u32_of(field(t, "comments")),
@@ -374,7 +377,7 @@ impl App {
 
     /// The same, as part of another ticket of the project (its id; empty: of none)
     pub async fn open_under(&self, project: &str, title: &str, body: &str, parent: &str) -> Result<String, String> {
-        self.call("open", vec![s(project), s(title), s(body), s(parent)]).await.map(text)
+        self.call("open", vec![s(project), s(title), s(body), s(parent), Value::Bool(self.as_runner)]).await.map(text)
     }
 
     /// One of [`STATUSES`]

@@ -8,6 +8,7 @@
 //! Each signs with your key (`$NTWK_KEYS`, or `~/.local/share/ntwk/keys`). The keepers on this
 //! machine list themselves in `$NTWK_PEERS/tickets`, where the others find them.
 
+mod merged;
 mod oneshot;
 
 use std::path::PathBuf;
@@ -25,15 +26,18 @@ const USAGE: &str = "usage: ntwk-tickets keep                  a node that stays
          project add|remove <project> <key>
          project add --all <key>            to every project
          project join <project id> <key>    a project someone added you to, through a member's key
-         new [--parent <ticket>] <project> <title> [body...]
+         new [--as runner] [--parent <ticket>] <project> <title> [body...]
          ls [--project <project>] [--status <status>] [--assignee <key|me>] [--parent <ticket>]
          show <ticket>
+         merged [--project <project>] [<ticket>...]
+                                            make the tickets whose PRs are merged done (asks gh)
          status <ticket> <status>           open, in-progress, done or closed
          assign <ticket> <key|me>
          comment [--as runner] <ticket> <text...>
          link [--as runner] <ticket> <url-or-ref>
                                             a PR, a branch, an agent, another ticket. As runner:
                                             signed by this machine's runner, for its agent
+                                            (a new ticket too, which you then own)
        each with [--as coordinator]: signed by the agent that coordinates the others for you, with
        a key of its own, made the first time (`me --as coordinator` prints it, to add it by). `me`
        as a member or assignee is you all the same

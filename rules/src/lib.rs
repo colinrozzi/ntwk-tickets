@@ -288,9 +288,9 @@ impl Machine {
         self.valid(None).rev().find(|e| e.kind == "status").map_or("open", |e| e.get("status"))
     }
 
-    /// Whether this key may set its status and assignee: its reporter, or its assignee
+    /// Whether this key may set its status and assignee: its reporter, its owner, or its assignee
     fn runs(&self, key: &str, past: Option<&BTreeSet<String>>) -> bool {
-        self.events.get(&self.id).map_or(false, |g| g.author == key) || self.assignee(past) == Some(key)
+        self.events.get(&self.id).map_or(false, |g| g.author == key || g.get("owner") == key) || self.assignee(past) == Some(key)
     }
 }
 
@@ -532,6 +532,7 @@ fn ticket_value(sc: &Scope, t: &Machine, g: &Ev) -> Value {
             ("title", s(g.get("title"))),
             ("body", s(&g.rest)),
             ("reporter", s(&g.author)),
+            ("owner", s(Some(g.get("owner")).filter(|k| is_id(k)).unwrap_or(""))),
             ("assignee", s(t.assignee(None).unwrap_or(""))),
             ("status", s(t.status())),
             ("comments", count("comment")),
@@ -598,7 +599,7 @@ fn in_project<T>(project: &str, who: &str, f: impl FnOnce(&State, &Scope) -> Res
     })
 }
 
-/// Of a ticket whose project this key may write in: with `runs`, only as its reporter or its assignee
+/// Of a ticket whose project this key may write in: with `runs`, only as its reporter, its owner or its assignee
 fn in_ticket<T>(ticket: &str, who: &str, runs: bool, f: impl FnOnce(&State, &Scope, &Machine) -> Result<T, String>) -> Result<T, String> {
     set_up()?;
     let project = STATE.with(|st| st.scopes.iter().find(|(_, sc)| sc.tickets.get(ticket).map_or(false, |t| sc.shown(t).is_some())).map(|(p, _)| p.clone())).ok_or("no such ticket")?;
@@ -606,15 +607,24 @@ fn in_ticket<T>(ticket: &str, who: &str, runs: bool, f: impl FnOnce(&State, &Sco
         let t = &sc.tickets[ticket];
         // as every node will judge it: by the parents it's going to have
         if runs && !t.runs(who, t.past(&heads(t)).as_ref()) {
-            return Err("only its reporter and its assignee may do that".to_string());
+            return Err("only its reporter, its owner and its assignee may do that".to_string());
         }
         f(st, sc, t)
     })
 }
 
+/// Who writes with one of my keys
+fn public(key: &str) -> Result<String, String> {
+    if key == KEY {
+        Ok(my_key())
+    } else {
+        node_key(key.to_string())
+    }
+}
+
 /// Write an event of a ticket
 fn write(ticket: &str, key: &str, runs: bool, kind: &str, rest: &str) -> Result<String, String> {
-    let who = if key == KEY { my_key() } else { node_key(key.to_string())? };
+    let who = public(key)?;
     let (project, parents) = in_ticket(ticket, &who, runs, |_, sc, t| Ok((sc.project.id.clone(), heads(t))))?;
     publish(key, Some(ticket), parents, format!("kind {}\nproject {}\n{}", kind, project, rest))
 }
@@ -748,9 +758,10 @@ fn remove(project: String, key: String) -> Value {
 }
 
 #[export(name = "ntwk:tickets/rules.open")]
-fn open(project: String, title: String, body: String, parent: String) -> Value {
+fn open(project: String, title: String, body: String, parent: String, as_runner: bool) -> Value {
     string((|| {
-        in_project(&project, &who_writes(), |_, sc| {
+        let key = signer(as_runner);
+        in_project(&project, &public(key)?, |_, sc| {
             if parent.is_empty() || sc.tickets.get(&parent).map_or(false, |t| sc.shown(t).is_some()) {
                 Ok(())
             } else {
@@ -758,8 +769,10 @@ fn open(project: String, title: String, body: String, parent: String) -> Value {
             }
         })?;
         let parent = if parent.is_empty() { String::new() } else { format!("parent {}\n", parent) };
+        // a runner sets no status or assignee, so someone has to be able to
+        let owner = if as_runner { format!("owner {}\n", my_key()) } else { String::new() };
         let title = one_line("a title", &title, MAX_LINE)?;
-        publish(signer(false), None, Vec::new(), format!("kind ticket\nproject {}\n{}title {}\nnonce {:016x}\n\n{}", project, parent, title, random_u64(), body.trim()))
+        publish(key, None, Vec::new(), format!("kind ticket\nproject {}\n{}{}title {}\nnonce {:016x}\n\n{}", project, parent, owner, title, random_u64(), body.trim()))
     })())
 }
 
