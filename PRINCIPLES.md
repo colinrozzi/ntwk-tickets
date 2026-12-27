@@ -29,8 +29,6 @@ that didn't, or the other way round.
 They set its status and assignee. Only the creator names managers. Any member comments, links and opens
 tickets.
 
-**Why:** a person and the agent that coordinates for them can each run the tickets the other opened, and
-runners, which are members too, still can't.
 
 **So:** a ticket's `owner` (whose runner opened it) is information, and gives no rights.
 
