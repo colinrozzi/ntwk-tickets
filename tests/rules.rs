@@ -1,8 +1,13 @@
 //! What counts, whoever wrote it: stores of events signed here, as a node that doesn't refuse what
 //! ntwk-tickets does could write them, read by an app on its own.
 
+mod accepts;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
+
+use accepts::{accepts, nearest, stored, Accepts};
 
 use ed25519_dalek::{Signer, SigningKey};
 use ntwk_event::{encode, hex_of_id, id_of, to_sign};
@@ -53,15 +58,28 @@ impl Store {
         App::run(Options { home: home.into(), keys: home.join("keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, signs: ntwk_tickets::Signs::Me }).await.unwrap()
     }
 
-    /// What an app makes of these, once it has read them all: the same whatever order they came in
+    /// What an app makes of these, once it has read them all: the same whatever order they came in, and so
+    /// is what it writes that it accepts
     async fn read(&self) -> (Project, Vec<(Ticket, Vec<Change>)>) {
+        let (project, tickets, _) = self.read_with(None).await;
+        (project, tickets)
+    }
+
+    /// The same, and what each app wrote. With `node`, all are one node: with these keys, a folder, and the
+    /// name of its own
+    async fn read_with(&self, node: Option<(&Path, &str)>) -> (Project, Vec<(Ticket, Vec<Change>)>, Vec<Accepts>) {
         let n = self.0.len();
         let written: Vec<usize> = (0..n).collect();
         // every other one first, and those last to first: most come before what they follow
         let mixed = written.iter().rev().filter(|i| *i % 2 == 0).chain(written.iter().filter(|i| *i % 2 == 1)).copied().collect();
-        let mut all = Vec::new();
+        let (mut all, mut wrote) = (Vec::new(), Vec::new());
         for order in [written.clone(), written.into_iter().rev().collect(), mixed] {
             let home = tempfile::tempdir().unwrap();
+            if let Some((keys, key)) = node {
+                std::os::unix::fs::symlink(keys, home.path().join("keys")).unwrap();
+                std::fs::create_dir(home.path().join("node")).unwrap();
+                std::fs::write(home.path().join("node/key"), key).unwrap();
+            }
             let app = self.run(home.path(), &order).await;
             let mut last = None;
             for _ in 0..100 {
@@ -79,10 +97,22 @@ impl Store {
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
             let (project, tickets) = last.unwrap();
-            all.push((project.expect("the project"), tickets));
+            let project = project.expect("the project");
+            let accepts = accepts(home.path(), &format!("sha256:{}", project.id));
+            let counted: BTreeSet<&String> = accepts.graph.keys().collect();
+            for (event, follows) in &accepts.graph {
+                assert_eq!(*follows, nearest(home.path(), event, &counted), "what {event} follows");
+            }
+            for id in tickets.iter().flat_map(|(t, c)| c.iter().map(|c| &c.id).chain([&t.id])) {
+                assert!(counted.contains(&format!("sha256:{id}")), "{id} counts");
+            }
+            wrote.push(accepts);
+            all.push((project, tickets));
         }
         assert!(all.iter().all(|x| *x == all[0]), "whatever order they came in: {all:#?}");
-        all.pop().unwrap()
+        assert!(wrote.iter().all(|x| x.graph == wrote[0].graph), "and what counts: {wrote:#?}");
+        let (project, tickets) = all.pop().unwrap();
+        (project, tickets, wrote)
     }
 }
 
@@ -300,4 +330,159 @@ async fn an_event_waits_for_its_parents() {
 
     let (_, tickets) = s.read().await;
     assert_eq!(texts(&tickets[0].1), ["fine"]);
+}
+
+/// What counts is written as a ntwk of the node's own: an accept for each event that does, which follows the
+/// accepts of what that follows
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_follows_the_nearest_accepted_ancestors() {
+    let (me, member, outsider) = (Who::new(1), Who::new(2), Who::new(3));
+    let mut s = Store::default();
+    let p = s.write(&me, "", &[], &project(&[&member]));
+    let t = s.write(&me, &p, &[&p], &ticket("t"));
+    let one = s.write(&me, &p, &[&t], &comment(&t, "one"));
+    let two = s.write(&member, &p, &[&t], &comment(&t, "two"));
+    // rejected: one after another, one that joins two, and one that follows only the genesis
+    let x = s.write(&outsider, &p, &[&one], &comment(&t, "x"));
+    let y = s.write(&outsider, &p, &[&x], &comment(&t, "y"));
+    let z = s.write(&outsider, &p, &[&y, &two], &comment(&t, "z"));
+    let w = s.write(&outsider, &p, &[&p], &comment(&t, "w"));
+    let after_y = s.write(&me, &p, &[&y], &comment(&t, "after y"));
+    let after_z = s.write(&me, &p, &[&z], &comment(&t, "after z"));
+    let after_w = s.write(&me, &p, &[&w], &ticket("after w"));
+    let after_both = s.write(&me, &p, &[&z, &after_y], &comment(&t, "after z and one that counts"));
+
+    let set = |of: &[&String]| of.iter().map(|x| x.to_string()).collect::<BTreeSet<String>>();
+    let want = BTreeMap::from([
+        (p.clone(), set(&[])),
+        (t.clone(), set(&[&p])),
+        (one.clone(), set(&[&t])),
+        (two.clone(), set(&[&t])),
+        (after_y.clone(), set(&[&one])),
+        (after_z, set(&[&one, &two])),
+        (after_w, set(&[&p])),
+        (after_both, set(&[&one, &two, &after_y])),
+    ]);
+    let (.., wrote) = s.read_with(None).await;
+    assert!(wrote.iter().all(|a| a.graph == want), "{wrote:#?}\nwant {want:#?}");
+    // three nodes: the same, each in a ntwk of its own
+    assert_eq!(wrote.iter().map(|a| &a.producer).collect::<BTreeSet<_>>().len(), 3);
+    assert!(wrote[0].ids.is_disjoint(&wrote[1].ids) && wrote[1].ids.is_disjoint(&wrote[2].ids));
+}
+
+/// Nothing in an output is of its own time: a store from before there was one gets it when an app starts,
+/// and gets the same one again, whatever's missing of it
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_store_gets_the_same_output_whenever_it_is_written() {
+    let (me, outsider) = (Who::new(1), Who::new(3));
+    let mut s = Store::default();
+    let p = s.write(&me, "", &[], &project(&[]));
+    let mut last = s.write(&me, &p, &[&p], &ticket("t"));
+    let t = last.clone();
+    // more than a node tells of at once
+    for n in 0..100 {
+        last = s.write(if n % 10 == 0 { &outsider } else { &me }, &p, &[&last], &comment(&t, &n.to_string()));
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let written: Vec<usize> = (0..s.0.len()).collect();
+    // the home of a node that has read them, and then one with its folder and keys
+    let settled = |home: std::path::PathBuf| {
+        let p = p.clone();
+        async move {
+            for _ in 0..100 {
+                if stored(&home).len() >= 102 + 1 + 1 + 92 {
+                    return accepts(&home, &p);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("never written: {} events", stored(&home).len());
+        }
+    };
+    let app = s.run(home.path(), &written).await;
+    let first = settled(home.path().into()).await;
+    assert_eq!(first.graph.len(), 92, "all but the outsider's");
+    let whole: BTreeSet<String> = stored(home.path()).into_iter().collect();
+    drop(app);
+
+    let key = std::fs::read_to_string(home.path().join("node/key")).unwrap();
+    let keys = home.path().join("keys");
+    // in any order, the same events
+    let (.., wrote) = s.read_with(Some((&keys, &key))).await;
+    assert!(wrote.iter().all(|a| *a == first));
+
+    // and started again with all of it, or half of it: that's what there is, once each
+    for keep in [whole.len(), 150] {
+        let again = tempfile::tempdir().unwrap();
+        let node = again.path().join("node");
+        std::fs::create_dir_all(node.join("events")).unwrap();
+        std::fs::write(node.join("key"), &key).unwrap();
+        for id in &whole {
+            std::fs::copy(home.path().join("node/events").join(id), node.join("events").join(id)).unwrap();
+        }
+        let log = std::fs::read_to_string(home.path().join("node/log")).unwrap();
+        std::fs::write(node.join("log"), log.lines().take(keep).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let app = App::run(Options { home: again.path().into(), keys: keys.clone(), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, signs: ntwk_tickets::Signs::Me }).await.unwrap();
+        assert_eq!(settled(again.path().into()).await, first);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = stored(again.path());
+        assert_eq!((now.len(), now.into_iter().collect::<BTreeSet<_>>()), (whole.len(), whole.clone()));
+        drop(app);
+    }
+}
+
+/// A store whose node's key isn't here (one shared with a container, say) is still a store: the app reads and
+/// writes tickets, and what counts is written once the key is back
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_its_nodes_key_an_app_works_and_writes_no_output() {
+    let me = Who::new(1);
+    let mut s = Store::default();
+    let p = s.write(&me, "", &[], &project(&[]));
+    s.write(&me, &p, &[&p], &ticket("t"));
+    let home = tempfile::tempdir().unwrap();
+    let node = home.path().join("node");
+    std::fs::create_dir(&node).unwrap();
+    std::fs::write(node.join("key"), "ntwk-node-elsewhere\n").unwrap();
+    let app = s.run(home.path(), &[0, 1]).await;
+    let mut tickets = Vec::new();
+    for _ in 0..100 {
+        tickets = app.tickets().await.unwrap();
+        if !tickets.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(tickets.len(), 1);
+    let mine = app.start("mine", &[]).await.unwrap();
+    for _ in 0..100 {
+        if app.projects().await.unwrap().iter().any(|p| p.here && p.id == mine) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(stored(home.path()).len(), 3, "what was there, and the new project");
+    drop(app);
+
+    // the key is back, for one with this store
+    let keys = home.path().join("keys");
+    std::fs::write(keys.join("ntwk-node-elsewhere.key"), "07".repeat(32)).unwrap();
+    let again = tempfile::tempdir().unwrap();
+    let to = again.path().join("node");
+    std::fs::create_dir_all(to.join("events")).unwrap();
+    for f in ["key", "log"] {
+        std::fs::copy(node.join(f), to.join(f)).unwrap();
+    }
+    for id in stored(home.path()) {
+        std::fs::copy(node.join("events").join(&id), to.join("events").join(&id)).unwrap();
+    }
+    let _app = App::run(Options { home: again.path().into(), keys, sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, signs: ntwk_tickets::Signs::Me }).await.unwrap();
+    for _ in 0..100 {
+        // the vouch; and of each project, the genesis of its output, and its accepts
+        if stored(again.path()).len() == 3 + 1 + 2 + 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(accepts(again.path(), &p).graph.len(), 2);
+    assert_eq!(accepts(again.path(), &format!("sha256:{mine}")).graph.len(), 1);
 }

@@ -34,12 +34,18 @@ tickets.
 
 *Decided 2026-12-26 (tickets t-5caabf46380f, option E, and t-e2fef8f8197b).*
 
-## The rules accept, and don't yet write what they accept
+## Every node writes what the rules accept
 
 The rules are a state machine from a project's ntwk to an accepting one, whose events mirror the graph of the
-ones they accept (ntwk's principles). For now each node works that out for itself.
+ones they accept (ntwk's principles, and its docs/ACCEPTING.md). Every node that runs the rules writes one for
+each project, signed with its own key: the keeper's and each command's.
 
-**Why:** a producer is known by its key, and nodes had none of their own when this was decided. They do now
-(ticket t-8dfe04).
+**Why:** the ticket viewer and the ntwk explorer can then read what counts without running the rules. The rules
+are pure, so no node knows better than another, and picking one to write for all would need them to agree.
 
-*Decided 2026-12-26 and 2026-12-27 (ticket t-e2fef8f8197b).*
+**So:** it isn't synced, as whoever has a project works it out. It holds nothing of its own time, so it's worked
+out again at each start, and only what's missing is written: a store from before this needs no migration.
+**A change to what counts needs a new version in `RULES`** (rules/src/lib.rs), which makes it a new output.
+
+*That the rules accept: decided 2026-12-26 and 2026-12-27 (ticket t-e2fef8f8197b). That every node writes it, and
+none syncs it: decided in building, ticket t-adc6a01ef41f.*

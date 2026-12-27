@@ -12,7 +12,7 @@
 //
 // Any Theater host can run it (ntwk-tickets, src/runtime.rs, or a keeper): it needs the handlers
 // self, rpc, message-server, random, lifecycle, runtime (its children, from the built-in packages
-// ntwk-node and tickets-core), filesystem (its home), keys (ntwk-me) and tcp (listening where it
+// ntwk-node and tickets-core), filesystem (its home), keys (ntwk-me, ntwk-node-*) and tcp (listening where it
 // syncs); one call of setup, whose arguments are text; and then ntwk:tickets/peers' add-peer, for
 // each other core it hears of, and tick, every few seconds.
 
