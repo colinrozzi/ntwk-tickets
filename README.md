@@ -273,7 +273,7 @@ everything the app may reach, and spawns the rest with a share of that:
 
 ```text
 tickets-app                 app/, granted in src/runtime.rs
-  ├── ntwk-node             ntwk's node/manifest.toml: its store, <home>/node
+  ├── ntwk-node             ntwk's node/manifest.toml: its store, <home>/node, and a key of its own
   └── tickets-core          core/manifest.toml: your key, listening where it syncs
 ```
 
@@ -292,7 +292,8 @@ of it does is what `ntwk-tickets keep` does, in the same home, so only one of th
 ([examples/keep.toml](examples/keep.toml) is a keeper's entry for it):
 
 - grant it `self`, `rpc`, `message-server`, `random`, `lifecycle`, `runtime` (children, built-in only),
-  `filesystem` (its home), `keys` (`ntwk-me`) and `tcp` (listening where it syncs);
+  `filesystem` (its home), `keys` (`ntwk-me`, and `ntwk-node-*` for its node's own) and `tcp`
+  (listening where it syncs);
 - lock `<home>/lock`, and call `ntwk:tickets/app.setup` with three texts: the home (a full path), the
   address to sync on, and `ntwk-node.toml`'s text;
 - list that address in `$NTWK_PEERS/tickets`, and call `ntwk:tickets/peers.add-peer` with each other one
@@ -300,8 +301,8 @@ of it does is what `ntwk-tickets keep` does, in the same home, so only one of th
 
 ## Not yet
 
-- Writing what the rules accept as a ntwk of its own, for others to read: that needs a key for each node.
-  Each node works it out for itself.
+- Writing what the rules accept as a ntwk of its own, for others to read. Each node works it out
+  for itself.
 - Reaching a node on another machine: the core takes peers' addresses, but nothing asks you for one.
 - When things happened: events have an order, not a time.
 - A terminal or a page.

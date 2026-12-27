@@ -11,8 +11,9 @@
 //! ```
 //!
 //! and nothing in it reaches further than the root's grant below: the files under `home`, your key
-//! `ntwk-me` (and to write for a runner's agents, its key `ntwk-runner`, or as the coordinator, `ntwk-coordinator`), listening where it syncs (and connecting anywhere: peers), and spawning children of
-//! the packages built in here, and only those.
+//! `ntwk-me` (and to write for a runner's agents, its key `ntwk-runner`, or as the coordinator,
+//! `ntwk-coordinator`), its node's own key (`ntwk-node-*`, as the node names it), listening where it syncs
+//! (and connecting anywhere: peers), and spawning children of the packages built in here, and only those.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -107,10 +108,10 @@ struct Tcp {
 }
 
 impl Runtime {
-    /// Spawn the root actor with the app's grant: `home`'s files, your key, listening on `listen`,
-    /// and spawning children; and to write as someone else, their key
+    /// Spawn the root actor with the app's grant: `home`'s files, your key and its node's, listening on
+    /// `listen`, and spawning children; and to write as someone else, their key
     pub async fn spawn_root(&self, home: &Path, listen: Vec<String>, signs: Signs) -> Result<ActorHandle, String> {
-        let mut keys = vec!["ntwk-me".to_string()];
+        let mut keys = vec!["ntwk-me".to_string(), "ntwk-node-*".to_string()];
         match signs {
             Signs::Me => {}
             Signs::Runner => keys.push("ntwk-runner".to_string()),

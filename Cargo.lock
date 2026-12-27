@@ -1749,7 +1749,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "ntwk-event"
 version = "0.1.0"
-source = "git+https://github.com/colinrozzi/ntwk?branch=main#b6255eaff9ad4b966b90a80e75898f99b334cad0"
+source = "git+https://github.com/colinrozzi/ntwk?branch=main#f5c23965eea63bccb2ebf42ad058705fcd2e7957"
 dependencies = [
  "sha2",
 ]
@@ -1757,8 +1757,9 @@ dependencies = [
 [[package]]
 name = "ntwk-host"
 version = "0.1.0"
-source = "git+https://github.com/colinrozzi/ntwk?branch=main#b6255eaff9ad4b966b90a80e75898f99b334cad0"
+source = "git+https://github.com/colinrozzi/ntwk?branch=main#f5c23965eea63bccb2ebf42ad058705fcd2e7957"
 dependencies = [
+ "serde",
  "theater",
  "theater-handler-filesystem",
  "theater-handler-keys",
@@ -1773,7 +1774,7 @@ dependencies = [
 [[package]]
 name = "ntwk-syncer"
 version = "0.1.0"
-source = "git+https://github.com/colinrozzi/ntwk?branch=main#b6255eaff9ad4b966b90a80e75898f99b334cad0"
+source = "git+https://github.com/colinrozzi/ntwk?branch=main#f5c23965eea63bccb2ebf42ad058705fcd2e7957"
 dependencies = [
  "ntwk-host",
  "serde",
