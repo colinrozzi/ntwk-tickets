@@ -4,7 +4,8 @@
 //! It keeps every event this node holds, by project. ntwk-causal hands it each once its parents have
 //! been, so it judges each once, by the accepted events it descends from (`Project::deliver`). It learns
 //! of events from the node's watch only (the tickets core passes each notification to `noted`), so an
-//! event this node writes counts when the node has stored it, like any other.
+//! event this node writes counts when the node has stored it, like any other. What it accepts it has
+//! ntwk-client write, as a ntwk of this node's own.
 //!
 //! Ids and keys are bare hex in here, as in all this exports. They're named with their algorithm in
 //! bodies, and by the node.
@@ -27,6 +28,8 @@ packr_guest::setup_guest!();
 
 pack_types!(file = "rules.pact");
 
+#[import(module = "theater:simple/self", name = "log")]
+fn log(msg: String);
 #[import(module = "theater:simple/keys", name = "sign")]
 fn key_sign(name: String, data: Vec<u8>) -> Result<String, String>;
 #[import(module = "theater:simple/random", name = "random-u64")]
@@ -46,6 +49,12 @@ fn node_files(ids: Vec<String>) -> Value;
 fn node_events(ids: Vec<String>) -> Value;
 #[import(module = "ntwk:client/node", name = "watch")]
 fn node_watch(watcher: String, sms: Value, since: Value) -> Result<String, String>;
+#[import(module = "ntwk:client/identity", name = "vouch")]
+fn node_vouch(person: String) -> Result<Vec<u8>, String>;
+#[import(module = "ntwk:client/accepting", name = "accept")]
+fn write_accepts(input: String, rules: String, events: Value) -> Result<String, String>;
+#[import(module = "ntwk:client/accepting", name = "output")]
+fn output(input: String, rules: String) -> Result<String, String>;
 #[import(module = "ntwk:client/events", name = "read")]
 fn read_event(text: Vec<u8>) -> Value;
 #[import(module = "ntwk:client/events", name = "notification")]
@@ -59,6 +68,9 @@ const KEY: &str = "ntwk-me";
 const RUNNER_KEY: &str = "ntwk-runner";
 /// The key of the agent that coordinates the others for me: what it signs with
 const COORDINATOR_KEY: &str = "ntwk-coordinator";
+/// These rules, as their output names them. **What counts changed? Then so must this number:** the output of
+/// the old rules stays what it was, and the new ones write another
+const RULES: &str = "tickets 1";
 const STATUSES: [&str; 4] = ["open", "in-progress", "done", "closed"];
 /// The longest name, title or ref, in bytes
 const MAX_NAME: usize = 64;
@@ -83,7 +95,7 @@ struct Ev {
     rest: String,
     parents: Vec<String>,
     /// once delivered: the accepted events it follows, its parents or, for one that doesn't count,
-    /// what that follows. If it's accepted, its accept's parents would be it and these ones' accepts
+    /// what that follows. If it's accepted, its accept's parents are it and these ones' accepts
     follows: BTreeSet<String>,
     /// once accepted: where it is in the order
     depth: Option<u32>,
@@ -242,6 +254,12 @@ impl Project {
         e.follows = follows;
     }
 
+    /// An accepted event as ntwk-client writes its accept; none for one that was rejected
+    fn accept(&self, id: &str) -> Option<Value> {
+        let e = self.events.get(id).filter(|e| e.depth.is_some())?;
+        Some(rec("accepted", vec![("event", s(&format!("{}{}", ID, id))), ("follows", strings(&named(e.follows.iter().cloned())))]))
+    }
+
     /// What the accepted events make of it, after some came before others
     fn settle(&mut self) {
         if self.stale {
@@ -315,6 +333,8 @@ struct State {
     coordinator: Option<String>,
     /// by id. One whose genesis isn't here yet too: its events may be stored before it, and wait
     projects: BTreeMap<String, Project>,
+    /// each ntwk the node told of, and the one these rules write of it: what they'd accept, if it's a project
+    outputs: BTreeMap<String, String>,
     /// events of mine asked about, and whether a peer has shown it holds them
     asked: BTreeMap<String, bool>,
 }
@@ -610,7 +630,9 @@ fn setup(node: String, watcher: String) -> Value {
     string((|| {
         node_use(node)?;
         let me = bare(ED25519, &node_key(KEY.to_string())?).to_string();
-        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), asked: BTreeMap::new() });
+        // this node is mine, whoever signs: so what it writes of its own is my node's word
+        node_vouch(KEY.to_string())?;
+        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), outputs: BTreeMap::new(), asked: BTreeMap::new() });
         // every event from the first, and the ones still to come
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
@@ -819,6 +841,29 @@ fn given(e: &Ev) -> Value {
     rec("given", vec![("id", s(&e.id)), ("ntwk", s(&e.ntwk)), ("parents", strings(&e.parents)), ("waits-for", all)])
 }
 
+/// Of the events the node told of, the ids of all but the accepts these rules wrote: there may be as many as
+/// events, and they needn't be read. The node tells of what an output is of first, as it was there first
+fn read_of(stored: &[Value]) -> Vec<String> {
+    let mut ids = Vec::new();
+    for e in stored {
+        let ntwk = text(field(e, "sm"));
+        let (known, own) = STATE.with(|st| (st.outputs.contains_key(&ntwk), st.outputs.values().any(|o| *o == ntwk)));
+        if own {
+            continue;
+        }
+        if !known {
+            match output(ntwk.clone(), RULES.to_string()) {
+                Ok(o) => {
+                    STATE.with_mut(|st| st.outputs.insert(ntwk, o));
+                }
+                Err(e) => log(format!("tickets-rules: {}", e)),
+            }
+        }
+        ids.push(text(field(e, "id")));
+    }
+    ids
+}
+
 #[export(name = "ntwk:tickets/rules.noted")]
 fn noted(msg: Vec<u8>) -> Value {
     let answer = |events: Vec<Value>, policy: bool| rec("noted", vec![("events", list("stored-event", events)), ("policy", Value::Bool(policy))]);
@@ -826,7 +871,7 @@ fn noted(msg: Vec<u8>) -> Value {
         return answer(Vec::new(), false);
     }
     let Value::Option { value: Some(n), .. } = notification(msg) else { return answer(Vec::new(), false) };
-    let ids: Vec<String> = items(field(&n, "stored").unwrap_or(&Value::Bool(false))).iter().map(|e| text(field(e, "id"))).collect();
+    let ids = read_of(items(field(&n, "stored").unwrap_or(&Value::Bool(false))));
     if ids.is_empty() {
         return answer(Vec::new(), false);
     }
@@ -840,22 +885,32 @@ fn noted(msg: Vec<u8>) -> Value {
     let mut policy = false;
     for (project, evs) in of {
         let new = causal_take(project.clone(), list("given", evs.iter().map(given).collect()));
-        policy |= STATE.with_mut(|st| {
+        let (changed, accepts) = STATE.with_mut(|st| {
             let p = st.projects.entry(project.clone()).or_insert_with(|| Project::new(&project));
             let before = (p.here(), p.now.members.clone());
             for ev in evs {
                 p.ids.insert(ev.id.clone());
                 p.events.entry(ev.id.clone()).or_insert(ev);
             }
+            let mut accepts = Vec::new();
             for place in items(&new) {
-                p.deliver(&text(field(place, "id")));
+                let id = text(field(place, "id"));
+                p.deliver(&id);
+                accepts.extend(p.accept(&id));
             }
             p.settle();
             if p.here() {
                 p.via.clear();
             }
-            before != (p.here(), p.now.members.clone())
+            (before != (p.here(), p.now.members.clone()), accepts)
         });
+        policy |= changed;
+        if !accepts.is_empty() {
+            // what the node couldn't take goes with the next ones, or at the next start
+            if let Err(e) = write_accepts(format!("{}{}", ID, project), RULES.to_string(), list("accepted", accepts)) {
+                log(format!("tickets-rules: writing what counts of {}: {}", &project[..12], e));
+            }
+        }
     }
     answer(stored, policy)
 }

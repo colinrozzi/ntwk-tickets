@@ -1,6 +1,6 @@
 # What the tickets core runs with (the composed build/tickets-core.wasm, built into the runtime as
 # `tickets-core`). Fill in {listen}: where it syncs with other tickets cores; and {keys}: the keys it
-# may use: "ntwk-me", and to write for a runner's agents also "ntwk-runner",
+# may use: "ntwk-me", its node's own ("ntwk-node-*"), and to write for a runner's agents also "ntwk-runner",
 # or to write as the coordinator "ntwk-coordinator".
 name = "tickets-core"
 version = "0.1.0"
@@ -18,7 +18,8 @@ type = "rpc"
 type = "tcp"
 allowed_listen = ["{listen}"]
 
-# your key: it signs as you, and proves itself with it (and a runner's, to sign for its agents)
+# your key: it signs as you, and proves itself with it (and a runner's, to sign for its agents); and
+# its node's, which signs what the rules accept
 [[handler]]
 type = "keys"
 keys = [{keys}]

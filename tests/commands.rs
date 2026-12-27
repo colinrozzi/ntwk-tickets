@@ -107,8 +107,14 @@ fn text(v: &Value) -> &str {
     v.as_str().unwrap()
 }
 
+/// How many events people said, of the ones in a node's store: not what the node itself worked out from them,
+/// nor the vouch for it
 fn events(node: &Path) -> usize {
-    std::fs::read_to_string(node.join("log")).map_or(0, |l| l.lines().count())
+    let log = std::fs::read_to_string(node.join("log")).unwrap_or_default();
+    let files: Vec<Vec<u8>> = log.lines().map(|l| std::fs::read(node.join("events").join(l.split(' ').next().unwrap())).unwrap()).collect();
+    let events: Vec<_> = files.iter().map(|f| ntwk_event::parse(&f[64..]).unwrap()).collect();
+    let nodes: Vec<String> = events.iter().filter_map(ntwk_event::vouched).collect();
+    events.iter().filter(|e| ntwk_event::vouched(e).is_none() && !nodes.contains(&e.author)).count()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

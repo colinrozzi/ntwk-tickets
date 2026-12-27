@@ -87,6 +87,12 @@ and accept the ones that count:
   and every node orders the accepted events alike, by depth and then id. The last `status` in that order is
   the ticket's status everywhere, the last `assign` its assignee, and the last `add` or `remove` of a key
   says whether it's a member. Events may arrive in any order: ntwk-causal has each wait for its parents.
+- **What counts is written too**, for whoever would read it without these rules: each node has, for each project,
+  an accepting ntwk of its own, in its store beside the project. Its genesis names the project and the rules
+  (`tickets 1`), and each other event names one that counts and follows the accepts of what that follows. It's
+  signed with the node's key, for which you vouch, and isn't synced: every node writes the same, but for its key.
+  Each start writes what's missing, so a store from before this gets it by itself.
+  [ntwk's docs/ACCEPTING.md](https://github.com/colinrozzi/ntwk/blob/main/docs/ACCEPTING.md) has the format.
 - **Names:** a ticket goes by the shortest start of its id that's its own, at least 6 hex
   characters, as git does with commits (`t-3f9a2c`). No numbering, so no node has to hand them
   out. A project goes by its name, or the start of its id if two share one. Commands take any longer
@@ -274,7 +280,7 @@ everything the app may reach, and spawns the rest with a share of that:
 ```text
 tickets-app                 app/, granted in src/runtime.rs
   ├── ntwk-node             ntwk's node/manifest.toml: its store, <home>/node, and a key of its own
-  └── tickets-core          core/manifest.toml: your key, listening where it syncs
+  └── tickets-core          core/manifest.toml: your key and its node's, listening where it syncs
 ```
 
 The root starts a child again when it ends, and the core with a new node. When it can't, or on the sixth
@@ -301,8 +307,6 @@ of it does is what `ntwk-tickets keep` does, in the same home, so only one of th
 
 ## Not yet
 
-- Writing what the rules accept as a ntwk of its own, for others to read. Each node works it out
-  for itself.
 - Reaching a node on another machine: the core takes peers' addresses, but nothing asks you for one.
 - When things happened: events have an order, not a time.
 - A terminal or a page.

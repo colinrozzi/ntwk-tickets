@@ -1,6 +1,8 @@
 //! The app, between hosts: each a runtime with the root actor, and its node and core as children,
 //! syncing over loopback.
 
+mod accepts;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -88,6 +90,31 @@ async fn my_nodes_agree_on_a_ticket_after_concurrent_changes() {
         let after = ticket(&a.core, &t, n + 5).await.1.pop().unwrap();
         assert_eq!((after.kind.as_str(), after.depth), ("link", on_b.1.iter().map(|c| c.depth).max().unwrap() + 1));
     }
+}
+
+/// Each node writes what counts for itself, as it comes: the same, and only its own
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn my_nodes_each_write_what_counts() {
+    let keys = tempfile::tempdir().unwrap();
+    let (a, b) = tokio::join!(peer(keys.path()), peer(keys.path()));
+    let p = a.core.start("ntwk", &[]).await.unwrap();
+    project(&a.core, &p, 1).await;
+    let t = a.core.open(&p, "Fix it", "").await.unwrap();
+    b.core.add_peer(a.core.listen()).await.unwrap();
+    ticket(&b.core, &t, 0).await;
+    for round in 1..4 {
+        let (x, y) = tokio::join!(a.core.comment(&t, "a"), b.core.comment(&t, "b"));
+        x.and(y).unwrap();
+        ticket(&a.core, &t, round * 2).await;
+        ticket(&b.core, &t, round * 2).await;
+    }
+    let of = format!("sha256:{p}");
+    let (on_a, on_b) = (accepts::accepts(a.home.path(), &of), accepts::accepts(b.home.path(), &of));
+    assert_eq!(on_a.graph.len(), 8);
+    assert_eq!(on_a.graph, on_b.graph);
+    assert_ne!(on_a.producer, on_b.producer);
+    // `accepts` has seen that there's one in each: neither was sent the other's
+    assert!(!accepts::stored(a.home.path()).iter().any(|id| on_b.ids.contains(id)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -232,7 +259,8 @@ async fn a_store_with_events_before_their_genesis_shows_every_ticket_whole() {
         std::fs::copy(f.path(), to.join("events").join(f.file_name())).unwrap();
     }
     let log = std::fs::read_to_string(from.join("log")).unwrap();
-    assert_eq!(log.lines().count(), 2 * (2 + 2 * 3));
+    // the projects' events, and an accept of each; each output's genesis; and the vouch
+    assert_eq!(log.lines().count(), 2 * 2 * (2 + 2 * 3) + 2 + 1);
     let reversed: String = log.lines().rev().map(|l| format!("{l}\n")).collect();
     std::fs::write(to.join("log"), reversed).unwrap();
 

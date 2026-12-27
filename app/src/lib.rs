@@ -146,7 +146,11 @@ fn start_node() -> Result<(), String> {
 
 fn start_core() -> Result<String, String> {
     let (node, sync, other) = STATE.with(|st| (st.node.clone(), st.sync.clone(), st.other));
-    let keys = if other.is_empty() { "\"ntwk-me\"".to_string() } else { format!("\"ntwk-me\", \"{}\"", other) };
+    // its node's has a name only once the node has made it
+    let mut keys = "\"ntwk-me\", \"ntwk-node-*\"".to_string();
+    if !other.is_empty() {
+        keys.push_str(&format!(", \"{}\"", other));
+    }
     let id = spawn(CORE_MANIFEST.replace("{listen}", &sync).replace("{keys}", &keys))?;
     STATE.with_mut(|st| st.core = id.clone());
     let key = call(&id, "ntwk:tickets/peers.setup", vec![s(&node), s(&sync)])?;
