@@ -1,61 +1,79 @@
-// The rules of projects and tickets: what their events say, who may write each, the order they're
+// The rules of projects and tickets: what their events say, which of them count, the order they're
 // in, and who they sync with. A package: the tickets core links it with ntwk-sync (to which it
-// gives ntwk:sync/app) and ntwk-client (its node).
+// gives ntwk:sync/app), ntwk-causal (which hands it events after their parents) and ntwk-client (its
+// node).
 //
-// A project and a ticket are each a state machine. Their events' bodies:
+// A project is a ntwk: its genesis says what it is, and all that happens in it, its tickets too, is an
+// event of it. These rules are a state machine over that: they take the ntwk any signed event can
+// arrive in, and accept the ones that count. The bodies (an <id> is `sha256:` and 64 hex, a <key>
+// `ed25519:` and 64 hex):
 //
-//   kind project\nname <name>\nmember <key>\n...nonce <n>\n    a project's genesis: its author is a
-//                                                          member too
+//   kind project\nname <name>\nmember <key>\n...nonce <n>\n    the genesis: its author, the project's
+//                                                          creator, is a member too
 //   kind add\nkey <key>\n                                   a member adds a member
 //   kind remove\nkey <key>\n                                a member removes a member
+//   kind manager\nkey <key>\n                               the creator names a member a manager
 //
-//   kind ticket\nproject <id>\n[parent <id>\n][owner <key>\n]title <title>\nnonce <n>\n\n<body>
-//                                                          a ticket's genesis, by a member;
-//                                                          <parent>: the ticket of the same project
-//                                                          it's part of; <owner>: whose runner
-//                                                          opened it, if one did
-//   kind status\nproject <id>\nstatus <status>\n            open, in-progress, done or closed: by its
-//                                                          reporter, its owner or its assignee
-//   kind assign\nproject <id>\nkey <key>\n                  who does it: by the same,
-//                                                          to someone who was ever a member
-//   kind comment\nproject <id>\n\n<text>                    by any member
-//   kind link\nproject <id>\nref <ref>\n                    by any member
+//   kind ticket\n[parent-ticket <id>\n][owner <key>\n]title <title>\nnonce <n>\n\n<body>
+//                                                          by any member. The ticket's id is this
+//                                                          event's; <parent-ticket>: the ticket it's
+//                                                          part of; <owner>: whose runner opened it,
+//                                                          if one did
+//   kind status\nticket <id>\nstatus <status>\n              open, in-progress, done or closed
+//   kind assign\nticket <id>\nkey <key>\n                    who does it: a member
+//   kind comment\nticket <id>\n\n<text>                      by any member
+//   kind link\nticket <id>\nref <ref>\n                      by any member
 //
-// Each new event's parents are its machine's heads (the events nothing yet follows), so a machine
-// is a graph and every node orders it the same way: by depth (the genesis 0, any other one more
-// than its deepest parent), then id. The last status in that order is the ticket's status, the last
-// assign its assignee, the last add or remove of a key says whether it's a member. An event waits
-// until all its parents are here (one that names none, for the genesis).
+// A status or an assign is by the ticket's reporter, its assignee, the project's creator or a manager.
 //
-// Who may write is judged by what the writer had seen (the event's ancestors), so it comes out the
-// same everywhere, whatever order events arrive in: a status by the assignee counts, even if the
-// ticket was given to someone else at the same moment. Comments, links and tickets count if their
-// author was ever a member, and an assign if who it's to was: a project's and a ticket's events don't
-// follow each other, and what a member said stays when they go. So an assign may come before the add
-// that makes it count: it's judged again when that comes. A parent isn't
-// judged, as it's another machine and may arrive later: a ticket's children are the ones of its own
-// project that name it.
+// What counts is judged by what its author had seen, the events it descends from, and nothing else: its
+// author was a member then, might write that then, and the ticket it names was there. So every node
+// judges it alike, whenever it arrives, and once: nothing that comes later changes it. What a member
+// said stays when they go, and what they write having seen that they're out doesn't count.
+// Being removed ends being a manager too; whoever adds them again doesn't make them one.
 //
-// A runner sets no status or assignee, so a ticket it opens names an owner, who does: the person it's
-// the runner of. It's in the genesis, so it's in the past of every event of the ticket.
+// What's accepted is a graph as well, the input's without the rest: an accepted event follows its
+// parents, or, for one that doesn't count, that one's nearest ancestors that do. The order is this
+// graph's, by depth (the genesis 0, any other one more than the deepest it follows), then id. The last
+// status in that order is a ticket's status, the last assign its assignee, and the last add or remove of a
+// key says whether it's a member. A new event's parents are this graph's heads (what nothing accepted
+// follows), so it descends from all its author has seen that counts.
+//
+// The accepted events aren't written as a ntwk of their own yet, as that needs a key for each node:
+// each node works them out. `follows` in src/lib.rs is what an accept's parents would be.
+//
+// ntwk-causal is told of a project's own events only, so one that names a parent that's in another
+// ntwk waits for it on every node, and counts on none.
+//
+// A ticket's parent-ticket isn't judged: it's kept as it was written, and a ticket's children are the
+// ones of its own project that name it.
+//
+// A ticket that was moved here from before projects were ntwks (src/migrate.rs) also says `was <id>`:
+// the id it had then, which people and other apps may still call it by.
 //
 // Everything is signed with my key, ntwk-me, but what a runner says for one of its agents (a comment,
 // a link or a new ticket), which is signed with the runner's own, ntwk-runner. It's judged as any key's is, so
 // the runner's must be a member. It syncs as mine: only events are signed with the runner's key.
 //
 // Or everything is signed with ntwk-coordinator, the key of the agent that coordinates the others for
-// me, so its words aren't taken for mine (as-coordinator). It's judged as any key's is too: a ticket
-// it opens is its own, and not mine. It syncs as mine, so a project it starts has me as a member.
+// me, so its words aren't taken for mine (as-coordinator). It's judged as any key's is too. It syncs
+// as mine, so a project it starts has me as a member.
 //
-// A project and its tickets sync as one scope, the project's id (which is why each of a ticket's
-// events names it): with the nodes of its members (whose node key is their author key, ntwk-me),
-// and, for a project being joined, with the key it was joined through until its genesis arrives.
+// A project syncs whole, under its id: with the nodes of its members (whose node key is their author
+// key, ntwk-me), and, one being joined, with the key it was joined through until its genesis arrives.
+//
+// Ids and keys are named with their algorithm in events and by the node. The protocol wants bare hex,
+// and front ends are given it (people type and read them): both take these exports, so ids and keys are
+// 64 hex in all of them.
 
 record project {
     id: string,
     name: string,
+    // its creator
     author: string,
     members: list<string>,
+    // the members its creator has named managers
+    managers: list<string>,
     tickets: u32,
     // false while it's being joined and its genesis hasn't arrived
     here: bool,
@@ -63,6 +81,8 @@ record project {
 
 record ticket {
     id: string,
+    // the id it had before it was moved to this format, or ""
+    was: string,
     // its project's id
     project: string,
     // the ticket it's part of, by id, or "" for none
@@ -71,7 +91,7 @@ record ticket {
     body: string,
     // who opened it
     reporter: string,
-    // whose runner opened it: a key, or "" if its reporter isn't a runner
+    // whose runner opened it: a key, or "" if its reporter isn't a runner. It says so, and gives no rights
     owner: string,
     // a key, or "" for no one
     assignee: string,
@@ -132,6 +152,24 @@ record notification {
     stored: list<stored>,
 }
 
+// ntwk-causal's (../ntwk/causal/package/causal.pact), whose `event` this is
+record given {
+    id: string,
+    ntwk: string,
+    parents: list<string>,
+    waits-for: option<list<string>>,
+}
+
+record place {
+    depth: u32,
+    id: string,
+}
+
+record waiting {
+    id: string,
+    parents: list<string>,
+}
+
 // what a watch notification changed
 record noted {
     // the new events, for ntwk-sync to push
@@ -160,6 +198,14 @@ imports {
         watch: func(watcher: string, sms: option<list<string>>, since: option<u64>) -> result<string, string>,
         unwatch: func(watch: string) -> result<_, string>,
     }
+    // ntwk-causal's (../ntwk/causal/package/causal.pact)
+    ntwk:causal/delivery {
+        take: func(ntwk: string, events: list<given>) -> list<place>,
+        delivered: func(ntwk: string, start: option<place>) -> list<place>,
+        heads: func(ntwk: string) -> list<string>,
+        waiting: func(ntwk: string) -> list<waiting>,
+        missing: func(ntwk: string) -> list<string>,
+    }
     ntwk:client/events {
         read: func(text: list<u8>) -> result<event, string>,
         notification: func(message: list<u8>) -> option<notification>,
@@ -185,8 +231,10 @@ exports {
     ntwk:tickets/rules.start: func(name: string, members: list<string>) -> result<string, string>,
     ntwk:tickets/rules.add: func(project: string, key: string) -> result<string, string>,
     ntwk:tickets/rules.remove: func(project: string, key: string) -> result<string, string>,
+    // name a member a manager: only the project's creator may
+    ntwk:tickets/rules.manager: func(project: string, key: string) -> result<string, string>,
     // parent: a ticket of the same project, or "". as-runner: signed with the key ntwk-runner (if the
-    // app was given it), not mine, and owned by me
+    // app was given it), not mine, and says it's my runner's
     ntwk:tickets/rules.open: func(project: string, title: string, body: string, parent: string, as-runner: bool) -> result<string, string>,
     ntwk:tickets/rules.status: func(ticket: string, status: string) -> result<string, string>,
     ntwk:tickets/rules.assign: func(ticket: string, key: string) -> result<string, string>,

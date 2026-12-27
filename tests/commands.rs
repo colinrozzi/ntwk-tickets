@@ -233,7 +233,7 @@ async fn someone_else_joins_with_their_own_keeper() {
     them.ok(&["comment", name, "hi"]).await;
     let o = them.cmd(&["status", name, "done"]).await;
     assert_eq!(o.status.code(), Some(1));
-    assert!(err(&o).contains("only its reporter, its owner and its assignee"), "{o:?}");
+    assert!(err(&o).contains("only its reporter, its assignee, and the project's creator and managers"), "{o:?}");
     // the comment got to one of their nodes or mine, and from there to the other
     for _ in 0..50 {
         if me.json(&["show", name]).await["comments"] == 1 {
@@ -522,16 +522,21 @@ async fn the_coordinator_signs_every_command_with_a_key_of_its_own() {
     let my_own = me.json(&["ls", "--as", "coordinator", "--assignee", "me"]).await;
     assert_eq!((its_own.as_array().unwrap().len(), my_own.as_array().unwrap().len()), (1, 0));
 
-    // who may change a ticket is as it was: neither may change the other's
-    let (a, b) = tokio::join!(me.cmd(&["status", name, "done"]), me.cmd(&["status", "--as", "coordinator", ours, "done"]));
-    for o in [a, b] {
-        assert_eq!(o.status.code(), Some(1), "{o:?}");
-        assert!(err(&o).contains("only its reporter"), "{o:?}");
-    }
-
-    // but it can give me one of its own, and then I may
-    assert_eq!(text(&me.json(&["assign", "--as", "coordinator", name, "me"]).await["assignee"]), mine);
+    // I created the project, so I may run its tickets; it may run mine once I name it a manager
     me.ok(&["status", name, "done"]).await;
+    let o = me.cmd(&["status", "--as", "coordinator", ours, "done"]).await;
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert!(err(&o).contains("only its reporter"), "{o:?}");
+    let o = me.cmd(&["project", "manager", "--as", "coordinator", "ntwk", &coordinator]).await;
+    assert!(err(&o).contains("only the project's creator"), "{o:?}");
+    let p = me.json(&["project", "manager", "ntwk", &coordinator[..8]]).await;
+    assert_eq!(p["managers"], serde_json::json!([coordinator]));
+    let before = events(&me.home().join("keep/node"));
+    assert!(me.ok(&["project", "manager", "ntwk", &coordinator]).await.contains(&format!("{coordinator}, a manager")));
+    assert_eq!(events(&me.home().join("keep/node")), before, "it was one already");
+    me.ok(&["status", "--as", "coordinator", ours, "in-progress"]).await;
+    // and it gives me one of its own
+    assert_eq!(text(&me.json(&["assign", "--as", "coordinator", name, "me"]).await["assignee"]), mine);
 
     // a project it starts has me in it: my nodes are who syncs it
     let q = me.json(&["project", "new", "--as", "coordinator", "side"]).await;

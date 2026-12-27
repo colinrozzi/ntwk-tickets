@@ -88,7 +88,7 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
         ("merged", _) | ("me" | "projects" | "ls", []) | ("show", [_]) | ("status" | "assign" | "link", [_, _]) => true,
         ("project", ["add", _]) => a.all,
         ("project", _) if a.all => false,
-        ("project", ["new", _, ..] | ["add" | "remove" | "join", _, _]) => true,
+        ("project", ["new", _, ..] | ["add" | "remove" | "manager" | "join", _, _]) => true,
         ("new" | "comment", [_, _, ..]) => true,
         _ => false,
     };
@@ -225,6 +225,9 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
             let event = if *change == "add" {
                 let k = key(k, &me)?;
                 if p.members.contains(&k) { None } else { Some(app.add(&p.id, &k).await?) }
+            } else if *change == "manager" {
+                let k = member(&p.members, k, &me)?;
+                if p.managers.contains(k) { None } else { Some(app.manager(&p.id, k).await?) }
             } else {
                 Some(app.remove(&p.id, member(&p.members, k, &me)?).await?)
             };
@@ -340,8 +343,10 @@ async fn merged(app: &App, args: &Args, now: &impl Fn(&str)) -> Result<(), Faile
             eprintln!("ntwk-tickets: {} isn't done yet: still open: {}", t.name, open.join(", "));
             continue;
         }
-        if ![Some(&t.reporter), t.owner.as_ref(), t.assignee.as_ref()].contains(&Some(&app.writer().to_string())) {
-            eprintln!("ntwk-tickets: {} has its PRs merged, but isn't {}'s to make done: only its reporter, its owner and its assignee may", t.name, who(app.writer()));
+        let p = projects.iter().find(|p| p.id == t.project_id);
+        let mut may = [Some(&t.reporter), t.assignee.as_ref(), p.map(|p| &p.author)].into_iter().flatten().chain(p.iter().flat_map(|p| &p.managers));
+        if !may.any(|k| k == app.writer()) {
+            eprintln!("ntwk-tickets: {} has its PRs merged, but isn't {}'s to make done: only its reporter, its assignee, and the project's creator and managers may", t.name, who(app.writer()));
             continue;
         }
         others_up(app, &t.project_id, &t.project).await?;
@@ -419,7 +424,8 @@ fn who(key: &str) -> &str {
 fn print_project(p: &Project) {
     println!("{}  {}  {} tickets", line(&p.name), p.id, p.tickets);
     for m in &p.members {
-        println!("  member {m}");
+        let what = if *m == p.author { ", its creator" } else if p.managers.contains(m) { ", a manager" } else { "" };
+        println!("  member {m}{what}");
     }
 }
 
@@ -488,6 +494,9 @@ async fn show(app: &App, name: &str, json: bool) -> Result<(), String> {
         println!("{} in {}, by {}, {}", t.status, line(&t.project), who(&t.reporter), t.assignee.as_deref().map_or("for no one".to_string(), |a| format!("for {}", who(a))));
         if let Some(o) = &t.owner {
             println!("opened by {}, a runner of {}", who(&t.reporter), who(o));
+        }
+        if let Some(w) = &t.was {
+            println!("t-{} before it was moved", &w[..12]);
         }
         if let Some(p) = &parent {
             println!("part of {}  {}", p.name, line(&p.title));

@@ -1,7 +1,7 @@
 // The tickets core: one actor, this entry composed with tickets-rules (projects and tickets),
-// ntwk-sync (the protocol) and ntwk-client (the node). The entry owns the actor's surface: the
-// interface front ends call (ntwk:tickets/core), the one its host calls (ntwk:tickets/peers), and
-// Theater's callbacks for its sync connections and its node's watch.
+// ntwk-sync (the protocol), ntwk-causal (events after their parents) and ntwk-client (the node). The
+// entry owns the actor's surface: the interface front ends call (ntwk:tickets/core), the one its host
+// calls (ntwk:tickets/peers), and Theater's callbacks for its sync connections and its node's watch.
 
 record channel-accept {
     accepted: bool,
@@ -12,8 +12,11 @@ record channel-accept {
 record project {
     id: string,
     name: string,
+    // its creator
     author: string,
     members: list<string>,
+    // the members its creator has named managers
+    managers: list<string>,
     tickets: u32,
     // false while it's being joined and its genesis hasn't arrived
     here: bool,
@@ -21,6 +24,8 @@ record project {
 
 record ticket {
     id: string,
+    // the id it had before it was moved to this format, or ""
+    was: string,
     // its project's id
     project: string,
     // the ticket it's part of, by id, or "" for none
@@ -29,7 +34,7 @@ record ticket {
     body: string,
     // who opened it
     reporter: string,
-    // whose runner opened it: a key, or "" if its reporter isn't a runner
+    // whose runner opened it: a key, or "" if its reporter isn't a runner. It says so, and gives no rights
     owner: string,
     // a key, or "" for no one
     assignee: string,
@@ -121,6 +126,7 @@ imports {
         start: func(name: string, members: list<string>) -> result<string, string>,
         add: func(project: string, key: string) -> result<string, string>,
         remove: func(project: string, key: string) -> result<string, string>,
+        manager: func(project: string, key: string) -> result<string, string>,
         open: func(project: string, title: string, body: string, parent: string, as-runner: bool) -> result<string, string>,
         status: func(ticket: string, status: string) -> result<string, string>,
         assign: func(ticket: string, key: string) -> result<string, string>,
@@ -154,6 +160,7 @@ exports {
     ntwk:tickets/core.start: func(name: string, members: list<string>) -> result<string, string>,
     ntwk:tickets/core.add: func(project: string, key: string) -> result<string, string>,
     ntwk:tickets/core.remove: func(project: string, key: string) -> result<string, string>,
+    ntwk:tickets/core.manager: func(project: string, key: string) -> result<string, string>,
     ntwk:tickets/core.open: func(project: string, title: string, body: string, parent: string, as-runner: bool) -> result<string, string>,
     ntwk:tickets/core.status: func(ticket: string, status: string) -> result<string, string>,
     ntwk:tickets/core.assign: func(ticket: string, key: string) -> result<string, string>,

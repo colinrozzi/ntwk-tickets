@@ -29,7 +29,8 @@ fn is_start(x: &str) -> bool {
 }
 
 pub fn name_tickets(tickets: &mut [Ticket]) {
-    let all: BTreeSet<String> = tickets.iter().map(|t| t.id.clone()).collect();
+    // the names they had before count too: one is never taken for another's
+    let all: BTreeSet<String> = tickets.iter().flat_map(|t| [Some(t.id.clone()), t.was.clone()]).flatten().collect();
     for t in tickets {
         t.name = format!("t-{}", short(&t.id, &all));
     }
@@ -46,13 +47,14 @@ pub fn name_projects(projects: &mut [Project]) {
     }
 }
 
-/// The ticket this names: `t-3f9a2c`, with or without the `t-`, and as much of its id as you like
+/// The ticket this names: `t-3f9a2c`, with or without the `t-`, and as much of its id as you like.
+/// A ticket that was moved from the old format goes by the id it had then as well
 pub fn find_ticket<'a>(tickets: &'a [Ticket], name: &str) -> Result<&'a Ticket, String> {
     let start = name.strip_prefix("t-").unwrap_or(name).to_ascii_lowercase();
     if !is_start(&start) {
         return Err(format!("{name} isn't a ticket: they go by t- and the start of their id, at least {SHORTEST} characters"));
     }
-    one("ticket", name, tickets.iter().filter(|t| t.id.starts_with(&start)).collect(), |t| &t.name)
+    one("ticket", name, tickets.iter().filter(|t| t.id.starts_with(&start) || t.was.as_ref().is_some_and(|w| w.starts_with(&start))).collect(), |t| &t.name)
 }
 
 /// The project this names: its name, or the start of its id
@@ -82,11 +84,11 @@ mod tests {
 
     fn ticket(start: &str) -> Ticket {
         let id = format!("{start:0<64}");
-        Ticket { name: String::new(), id, project: String::new(), project_id: String::new(), parent: None, owner: None, title: String::new(), body: String::new(), reporter: String::new(), assignee: None, status: String::new(), comments: 0, links: 0 }
+        Ticket { name: String::new(), id, was: None, project: String::new(), project_id: String::new(), parent: None, owner: None, title: String::new(), body: String::new(), reporter: String::new(), assignee: None, status: String::new(), comments: 0, links: 0 }
     }
 
     fn project(name: &str, start: &str) -> Project {
-        Project { name: name.into(), id: format!("{start:0<64}"), author: String::new(), members: vec![], tickets: 0, here: true }
+        Project { name: name.into(), id: format!("{start:0<64}"), author: String::new(), members: vec![], managers: vec![], tickets: 0, here: true }
     }
 
     #[test]
@@ -104,6 +106,18 @@ mod tests {
         assert!(find_ticket(&ts, "t-3f9b0").unwrap_err().contains("at least 6"));
         assert!(find_ticket(&ts, "t-ffffff").unwrap_err().contains("no ticket"));
         assert!(find_ticket(&ts, "").is_err());
+    }
+
+    #[test]
+    fn a_ticket_goes_by_the_id_it_had_before_too() {
+        let mut ts = [ticket("3f9a2c1"), ticket("bb"), ticket("cc")];
+        ts[1].was = Some(format!("{:0<64}", "3f9a2c2"));
+        ts[2].was = Some(format!("{:0<64}", "dd"));
+        name_tickets(&mut ts);
+        assert_eq!(ts.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["t-3f9a2c1", "t-bb0000", "t-cc0000"]);
+        assert_eq!(find_ticket(&ts, "t-dd0000").unwrap().id, ts[2].id);
+        assert_eq!(find_ticket(&ts, "t-3f9a2c2").unwrap().id, ts[1].id);
+        assert!(find_ticket(&ts, "t-3f9a2c").unwrap_err().contains("more than one"));
     }
 
     #[test]
