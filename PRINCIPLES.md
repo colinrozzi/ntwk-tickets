@@ -39,6 +39,7 @@ tickets.
 The rules are a state machine from a project's ntwk to an accepting one, whose events mirror the graph of the
 ones they accept (ntwk's principles). For now each node works that out for itself.
 
-**Why:** a producer is known by its key, and nodes don't have keys of their own yet (ticket t-8dfe04).
+**Why:** a producer is known by its key, and nodes had none of their own when this was decided. They do now
+(ticket t-8dfe04).
 
 *Decided 2026-12-26 and 2026-12-27 (ticket t-e2fef8f8197b).*

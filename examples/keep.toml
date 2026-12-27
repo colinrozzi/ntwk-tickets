@@ -32,7 +32,8 @@ type = "filesystem"
 path = "{home}"
 [[app.tickets.handler]]
 type = "keys"
-keys = ["ntwk-me"]
+# yours, and its node's own, which the node makes on its first start
+keys = ["ntwk-me", "ntwk-node-*"]
 [[app.tickets.handler]]
 type = "tcp"
 allowed_listen = ["{sync}"]

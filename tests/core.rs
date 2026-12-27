@@ -167,6 +167,39 @@ async fn a_member_gets_their_project_and_may_say_but_not_run_its_tickets() {
     assert!(a.core.remove(&shared, a.core.key()).await.unwrap_err().contains("last member"));
 }
 
+/// A keeper grants what examples/keep.toml says, so that has to cover the keys the node asks for, as
+/// `spawn_root` does
+#[test]
+fn the_keepers_entry_grants_the_node_its_key() {
+    let keys = |toml: &str| -> Vec<String> {
+        let line = toml.lines().find_map(|l| l.strip_prefix("keys = [")).expect("no keys");
+        line.trim_end_matches(']').split(',').map(|k| k.trim().trim_matches('"').to_string()).collect()
+    };
+    let granted = keys(include_str!("../examples/keep.toml"));
+    for k in keys(ntwk_host::NODE_MANIFEST) {
+        assert!(granted.contains(&k), "{k} isn't in {granted:?}");
+    }
+}
+
+/// More events than a Theater mailbox holds (100), which come to a new node in one go. A node that tells
+/// its core of each with a message of its own never gets past that
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_node_gets_a_long_history_at_once() {
+    let keys = tempfile::tempdir().unwrap();
+    let a = peer(keys.path()).await;
+    let p = a.core.start("ntwk", &[]).await.unwrap();
+    project(&a.core, &p, 1).await;
+    let t = a.core.open(&p, "Long", "").await.unwrap();
+    for n in 0..250 {
+        a.core.comment(&t, &n.to_string()).await.unwrap();
+    }
+    let on_a = ticket(&a.core, &t, 250).await;
+
+    let b = peer(keys.path()).await;
+    b.core.add_peer(a.core.listen()).await.unwrap();
+    assert_eq!(same(&ticket(&b.core, &t, 250).await), same(&on_a));
+}
+
 /// A node that syncs from nothing stores events as they come, so a ticket's changes may be stored
 /// (and listed again on start) before its genesis, and that before its project's
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
