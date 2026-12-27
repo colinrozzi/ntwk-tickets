@@ -120,7 +120,8 @@ async fn a_member_gets_their_project_and_may_say_but_not_run_its_tickets() {
     assert_eq!(c.core.tickets().await.unwrap().len(), 1);
     assert!(c.core.changes(&secret).await.is_err());
     let events = std::fs::read_dir(c.home.path().join("node/events")).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
-    assert!(events.contains(&t) && !events.contains(&secret) && !events.contains(&private), "not even stored");
+    let stored = |id: &str| events.contains(&format!("sha256:{id}"));
+    assert!(stored(&t) && !stored(&secret) && !stored(&private), "not even stored");
 
     // whose status isn't theirs to set, until it's given to them
     assert!(c.core.set_status(&t, "done").await.unwrap_err().contains("only its reporter"));
@@ -132,7 +133,17 @@ async fn a_member_gets_their_project_and_may_say_but_not_run_its_tickets() {
     // they may open their own, too
     let own = c.core.open(&shared, "theirs", "").await.unwrap();
     assert_eq!(ticket(&a.core, &own, 0).await.0.reporter, c.core.key());
-    assert!(a.core.set_status(&own, "closed").await.is_err(), "which is theirs to run");
+    // which is theirs to run, and mine as the project's creator; and any is, to one I name a manager
+    a.core.set_status(&own, "closed").await.unwrap();
+    assert_eq!(ticket(&c.core, &own, 1).await.0.status, "closed");
+    assert!(c.core.manager(&shared, c.core.key()).await.unwrap_err().contains("only the project's creator"));
+    let mine = a.core.open(&shared, "mine", "").await.unwrap();
+    ticket(&c.core, &mine, 0).await;
+    assert!(c.core.set_status(&mine, "done").await.unwrap_err().contains("only its reporter"));
+    a.core.manager(&shared, c.core.key()).await.unwrap();
+    until("a manager", &c.core, || async { Ok(c.core.projects().await?.into_iter().find(|p| p.managers == [c.core.key()])) }).await;
+    c.core.set_status(&mine, "done").await.unwrap();
+    assert_eq!(ticket(&a.core, &mine, 1).await.0.status, "done");
 
     // given to me at the moment they set its status: it's judged by what they'd seen, so it counts
     let (x, y) = tokio::join!(a.core.assign(&t, a.core.key()), c.core.set_status(&t, "closed"));

@@ -4,6 +4,7 @@
 //! app's node and tickets core as its children. The commands and the tests are this host: they call
 //! the core through [`App`].
 
+pub mod migrate;
 pub mod names;
 pub mod runtime;
 
@@ -27,10 +28,12 @@ pub struct Project {
     /// what it goes by here: its name, or the start of its id if another has the same name
     pub name: String,
     pub id: String,
-    /// who started it
+    /// who started it: its creator
     pub author: String,
     /// keys
     pub members: Vec<String>,
+    /// the members its creator has named managers
+    pub managers: Vec<String>,
     pub tickets: u32,
     /// false while it's being joined and hasn't arrived
     pub here: bool,
@@ -41,6 +44,8 @@ pub struct Ticket {
     /// what it goes by here: `t-`, and the start of its id
     pub name: String,
     pub id: String,
+    /// the id it had before it was moved to this format ([`migrate`]), if it was: a name for it too
+    pub was: Option<String>,
     /// what its project goes by here
     pub project: String,
     pub project_id: String,
@@ -50,7 +55,7 @@ pub struct Ticket {
     pub body: String,
     /// who opened it: a key
     pub reporter: String,
-    /// whose runner opened it, if one did: a key. They run it as its reporter does
+    /// whose runner opened it, if one did: a key. It gives them no rights
     pub owner: Option<String>,
     /// who's to do it: a key
     pub assignee: Option<String>,
@@ -288,6 +293,7 @@ impl App {
                 id: string(field(p, "id")),
                 author: string(field(p, "author")),
                 members: strings(field(p, "members")),
+                managers: strings(field(p, "managers")),
                 tickets: u32_of(field(p, "tickets")),
                 here: matches!(field(p, "here"), Some(Value::Bool(true))),
             })
@@ -307,6 +313,7 @@ impl App {
                 Ticket {
                     name: String::new(),
                     id: string(field(t, "id")),
+                    was: Some(string(field(t, "was"))).filter(|w| !w.is_empty()),
                     project: projects.iter().find(|p| p.id == project_id).map(|p| p.name.clone()).unwrap_or_else(|| project_id.clone()),
                     project_id,
                     parent: Some(string(field(t, "parent"))).filter(|p| !p.is_empty()),
@@ -368,6 +375,12 @@ impl App {
 
     pub async fn remove(&self, project: &str, key: &str) -> Result<String, String> {
         self.call("remove", vec![s(project), s(key)]).await.map(text)
+    }
+
+    /// Name a member a manager, who may set any ticket's status and assignee: only the project's
+    /// creator may
+    pub async fn manager(&self, project: &str, key: &str) -> Result<String, String> {
+        self.call("manager", vec![s(project), s(key)]).await.map(text)
     }
 
     /// Open a ticket: its id

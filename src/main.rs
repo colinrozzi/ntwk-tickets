@@ -19,12 +19,15 @@ use ntwk_tickets::{App, Options};
 use tokio::signal::unix::{signal, SignalKind};
 
 const USAGE: &str = "usage: ntwk-tickets keep                  a node that stays up, for the commands to sync with
+       ntwk-tickets migrate [--dry-run] <old home>...
+                                            move tickets of the old format to this one, to keep in
        ntwk-tickets <command> [options]     one command, waiting until another node has it:
          me                                 your key, for someone to add you by
          projects
          project new <name> [member...]     members are keys
          project add|remove <project> <key>
          project add --all <key>            to every project
+         project manager <project> <key>    a member who may run any of its tickets; its creator's to say
          project join <project id> <key>    a project someone added you to, through a member's key
          new [--as runner] [--parent <ticket>] <project> <title> [body...]
          ls [--project <project>] [--status <status>] [--assignee <key|me>] [--parent <ticket>]
@@ -37,7 +40,7 @@ const USAGE: &str = "usage: ntwk-tickets keep                  a node that stays
          link [--as runner] <ticket> <url-or-ref>
                                             a PR, a branch, an agent, another ticket. As runner:
                                             signed by this machine's runner, for its agent
-                                            (a new ticket too, which you then own)
+                                            (a new ticket too, which says whose it is)
        each with [--as coordinator]: signed by the agent that coordinates the others for you, with
        a key of its own, made the first time (`me --as coordinator` prints it, to add it by). `me`
        as a member or assignee is you all the same
@@ -66,6 +69,7 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        ["migrate", args @ ..] => migrate(args).await,
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -74,6 +78,26 @@ async fn main() -> ExitCode {
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(oneshot::MISUSED)
+        }
+    }
+}
+
+/// Move the tickets of old homes to this one's keeper: migrate.rs
+async fn migrate(args: &[&str]) -> ExitCode {
+    let (dry, from): (Vec<&str>, Vec<&str>) = args.iter().partition(|a| **a == "--dry-run");
+    if from.is_empty() || from.iter().any(|f| f.starts_with('-')) {
+        eprintln!("{USAGE}");
+        return ExitCode::from(oneshot::MISUSED);
+    }
+    let from: Vec<PathBuf> = from.iter().map(PathBuf::from).collect();
+    match ntwk_tickets::migrate::migrate(&from, &home().join("keep"), &Options::new("", String::new()).keys, !dry.is_empty()).await {
+        Ok(said) => {
+            print!("{said}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ntwk-tickets: {e}");
+            ExitCode::FAILURE
         }
     }
 }

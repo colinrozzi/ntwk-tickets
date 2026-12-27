@@ -1,8 +1,8 @@
 # ntwk-tickets
 
 Tickets on ntwk: work that people and agents pick up, on every device of yours, with no server.
-Each ticket is a state machine of its own, like a chat in ntwk-chat; its changes are signed events
-that sync between your nodes and the members of its project.
+A project is a ntwk: it, its tickets and all that happens to them are signed events, which sync between
+your nodes and the members' of the project.
 
 ```sh
 ./build.sh                                   # needs nix, nothing else (see Building)
@@ -31,6 +31,7 @@ ntwk-tickets ls --project ntwk --status open --json
 | `project new <name> [member...]` | start one; you're a member |
 | `project add\|remove <project> <key>` | |
 | `project add --all <key>` | to every project you're in; where it's a member already, nothing is written |
+| `project manager <project> <key>` | a member who may run any of its tickets: for its creator to say |
 | `project join <project id> <key>` | a project someone added you to, through a member's key |
 | `new [--as runner] [--parent <ticket>] <project> <title> [body...]` | open a ticket, perhaps as part of another of the project |
 | `ls [--project <p>] [--status <s>] [--assignee <key\|me>] [--parent <ticket>]` | |
@@ -59,51 +60,43 @@ Homes are in `$NTWK_TICKETS_HOME`, or `~/.local/share/ntwk-tickets`: `keep`, and
 It signs with your key from `$NTWK_KEYS` (`~/.local/share/ntwk/keys`), and nodes on this machine find
 each other in `$NTWK_PEERS/tickets` (`~/.local/share/ntwk/peers/tickets`).
 
-## The state machines
+## Projects and tickets
 
-A **project**:
+A project is a ntwk, by its genesis's id. The rules read its events, any of which may be signed by anyone,
+and accept the ones that count:
 
 | event | written by | says |
 |---|---|---|
-| `project` (the genesis) | anyone | name, members (keys); its author is one too |
+| `project` (the genesis) | anyone: they're its creator | name, members (keys); its creator is one too |
 | `add`, `remove` | a member | a key |
+| `manager` | the creator | a member's key |
+| `ticket` | a member | title, body; the ticket it's part of, if any (`parent-ticket`); whose runner opened it, if one did (`owner`) |
+| `status` | who runs the ticket | which ticket, and `open`, `in-progress`, `done` or `closed` |
+| `assign` | who runs the ticket | which ticket, and who: a member's key (a person's, or a runner's for its agents) |
+| `comment` | a member | which ticket, and text |
+| `link` | a member | which ticket, and a PR, a branch, an agent, another ticket |
 
-A **ticket**:
-
-| event | written by | says |
-|---|---|---|
-| `ticket` (the genesis) | a member of the project | project, title, body; the ticket it's part of, if any (`parent`); whose runner opened it, if one did (`owner`) |
-| `status` | its reporter, its owner or its assignee | `open`, `in-progress`, `done` or `closed` |
-| `assign` | its reporter, its owner or its assignee | who: a member's key (a person's, or a runner's for its agents) |
-| `comment` | any member | text |
-| `link` | any member | a PR, a branch, an agent, another ticket |
-
+- **Who runs a ticket:** its reporter, its assignee, the project's creator and its managers. A runner is a
+  member and none of those, unless a ticket is assigned to it. An `owner` is told, and may do no more for it.
+  Being removed ends being a manager, and being added again doesn't make one.
+- **Who may** is judged by what the writer had seen, the events theirs descends from: they were a member,
+  and might do it, as of those. So if you give a ticket to someone else just as its assignee says `done`,
+  both count, and no node differs. What someone said stays when they go; what they write once they've seen
+  that they're out doesn't count; and being added later makes nothing count that didn't.
+- **Order:** an event's parents are the project's heads (the accepted events nothing accepted yet follows),
+  and every node orders the accepted events alike, by depth and then id. The last `status` in that order is
+  the ticket's status everywhere, the last `assign` its assignee, and the last `add` or `remove` of a key
+  says whether it's a member. Events may arrive in any order: ntwk-causal has each wait for its parents.
 - **Names:** a ticket goes by the shortest start of its id that's its own, at least 6 hex
   characters, as git does with commits (`t-3f9a2c`). No numbering, so no node has to hand them
   out. A project goes by its name, or the start of its id if two share one. Commands take any longer
   start too. What's unique depends on what a node holds: a name that has become too short is refused
-  with the ones it could mean.
-- **Order:** an event's parents are its machine's heads (what nothing yet follows), and every node
-  places events alike, by depth and then id. The last `status` in that order is the ticket's status
-  everywhere, the last `assign` its assignee, and the last `add` or `remove` of a key says whether it's a
-  member. Events may arrive in any order: each waits for its parents, and all of them for the genesis.
-- **Who may** is judged by what the writer had seen (the event's ancestors), not by where it lands among
-  concurrent ones. So if you give a ticket to someone else just as its assignee says `done`, both count,
-  and no node differs.
-- **Members and tickets** are different machines, whose events don't follow each other. So comments,
-  links and tickets count if their author was ever a member: what someone said stays when they go. What
-  stops them after is that they're refused here, and that no member's node syncs the project with theirs.
-  In the same way an `assign` counts if the key it gives the ticket to was ever a member's, and to any
-  other it counts on no node, whoever wrote it.
+  with the ones it could mean. Commands and `--json` have ids and keys as bare hex, without the `sha256:` or
+  `ed25519:` they have in events.
 - **Parts:** a ticket says which it's part of when it's opened, and for good. The parent says nothing: its
-  parts are the tickets of its project that name it. A parent is another machine, so it isn't judged: one
-  that hasn't come, or that's elsewhere, takes nothing from the ticket.
-- **Owners:** a runner may open a ticket, but not set a status or an assignee (see Who signs). So one it
-  opens names the person whose runner it is as its owner, for good, and they run it as if they had opened
-  it, whoever it's given to. A node from before owners shows such a ticket, but not what its owner made of
-  it: update every machine's `ntwk-tickets` before runners open any.
-- **Syncing:** a project and all its tickets sync as one scope, so a thousand tickets in step cost one
-  exchange; each of a ticket's events names its project for this. A project syncs with its members'
+  parts are the tickets of its project that name it. It isn't judged: one that isn't there takes nothing
+  from the ticket.
+- **Syncing:** a project syncs whole, so a thousand tickets in step cost one exchange. It syncs with its members'
   nodes, who prove their key, and your own nodes sync every project with each other. A removed member's
   node is sent their removal and then disconnected.
 - **Joining:** they give you their key (`me`), you add them (`project add`), and they join through yours
@@ -128,8 +121,8 @@ ntwk-tickets new --as runner --parent t-3f9a2c ntwk "The timer drifts" Seen whil
   the answer is the command that adds it.
 - Only the event is signed with it. The node is still yours, and syncs as `ntwk-me`, so a runner needs no
   home or node of its own here, and a keeper needs nothing new.
-- A ticket it opens has the runner as its reporter and you as its owner, so you can give it to someone and
-  close it. `show` says both.
+- A ticket it opens has the runner as its reporter and you as its owner, and `show` says both. You run it if
+  you're the project's creator or a manager.
 - Only a comment, a link or a new ticket: a ticket's status and assignee stay a person's to set. This keeps
   the record straight, and keeps nothing in: an agent on your machine can reach your key too.
 
@@ -151,10 +144,8 @@ ntwk-tickets status --as coordinator t-3f9a2c in-progress
 - It has to be a member, as the runner's does: also of a project you start later, so add it there then.
   One that it starts has you as a member too.
 - As with the runner's, only events are signed with it: the node is yours, and syncs as `ntwk-me`.
-- It's a member like any other, so it may change the status and assignee only of a ticket it opened or that's
-  assigned to it. And you may not change those of one it opened, unless it's assigned to you: on a machine
-  with its key, `--as coordinator` does it. A ticket a runner opened has you as its owner, not the
-  coordinator.
+- It's a member like any other, so it runs only the tickets it opened or that are assigned to it, until the
+  project's creator makes it a manager: `ntwk-tickets project manager ntwk <its key>`.
 
 ## Done when it's merged
 
@@ -165,8 +156,8 @@ ntwk-tickets merged                 # every unfinished ticket; or --project ntwk
 asks GitHub, with `gh` (on your PATH, logged in), about the PRs those tickets link. A ticket with one merged,
 and none still open, gets a comment that says which PRs were merged and by whom on GitHub, and is made
 `done`. Whoever runs the command signs both, so it does this for the tickets they run (the coordinator's, with
-`--as coordinator`). There's no `--as runner`: merging was a person's call, and so is running this. Run it after merging, or every so
-often: nothing here watches GitHub by itself.
+`--as coordinator`). There's no `--as runner`: merging was a person's call, and so is running this. Run it
+after merging, or every so often: nothing here watches GitHub by itself.
 
 - A PR closed without being merged doesn't count, and doesn't hold a ticket up. One still open does, and
   stderr says so.
@@ -175,6 +166,32 @@ often: nothing here watches GitHub by itself.
 - It prints the tickets it finished. If a PR couldn't be asked about, its ticket is left, the others are
   done all the same, and it exits 1.
 
+## Moving from the old format
+
+Before projects were ntwks, a project and each ticket was a state machine of its own, in events a node now
+refuses. `migrate` reads an old home (its keeper's store, and its commands') and writes the same as new
+events, each signed again by the key that signed it, into this home's `keep`:
+
+```sh
+# with the keeper and the commands stopped, on every machine: old and new nodes don't sync
+mv ~/.local/share/ntwk-tickets ~/.local/share/ntwk-tickets.old
+ntwk-tickets migrate --dry-run ~/.local/share/ntwk-tickets.old     # all but the writing
+ntwk-tickets migrate ~/.local/share/ntwk-tickets.old
+```
+
+- The old home is only read. Before anything is written, the new rules read all of it in a folder of their
+  own, and it stops unless every project, member, ticket, status, assignee, comment and link is as it was.
+- Ids are new. A ticket keeps its old one as another name: `show t-<old id>` finds it, and `--json` has it as
+  `was`.
+- What didn't count by the old rules is left, as it could by the new ones, and listed.
+- **An event whose key is on another machine** can't be signed here. A new event's id follows from the old
+  one and what that followed, so every machine works out the same ids, also of those. This one writes what
+  it can sign and says how many it couldn't, and whose; what follows one of them waits until it comes, and
+  a ticket shows without them till then. Its own machine writes it when it migrates, and it comes by syncing.
+- **So on several machines:** have each one's old home on all of them (`migrate` takes any number), run it on
+  each, and see that they say the same `ids`. If they can't sync, `migrate` takes a home that has been moved
+  too, for what was signed there: `ntwk-tickets migrate <old home> <the other's new home>`.
+
 ## With agents
 
 `ntwk-agents work --ticket <t-…> <name> <repos>` hands a ticket to an agent (its README says how). The two
@@ -182,8 +199,7 @@ apps don't know each other: each runs the other's commands, and each record name
 
 - The agent's start says `for <ticket id>`, for good. Here, whoever hands it over links `agent:<id>`, makes
   the ticket `in-progress` and assigns the runner's key. They sign that, as themselves (or the coordinator
-  does, for `ntwk-agents work --as coordinator`): only a ticket's reporter, owner or assignee may set
-  those two.
+  does, for `ntwk-agents work --as coordinator`): only who runs a ticket may set those two.
 - The agent comments, links its branch or PR, and opens tickets for what else it finds, `--as runner`.
 - Once its PR is merged, `ntwk-tickets merged` makes the ticket `done`.
 - A ticket's agents are a query: `ntwk-agents ls --json`, those whose `for` is its id. So are its parts:
@@ -200,8 +216,8 @@ nix develop                                 # the shell build.sh runs in: Rust, 
 ```
 
 ntwk's and Theater's crates are git dependencies, pinned by the Cargo.locks. The wasms the core is
-composed with (ntwk-sync and ntwk-client), and the node and syncer that ntwk-host and ntwk-syncer embed, are packages
-of ntwk's flake, pinned by flake.lock. So ntwk's revision is pinned twice, and has to be the same in
+composed with (ntwk-sync, ntwk-causal and ntwk-client), and the node and syncer that ntwk-host and
+ntwk-syncer embed, are packages of ntwk's flake, pinned by flake.lock. So ntwk's revision is pinned twice, and has to be the same in
 both: `./build.sh` and `nix build` check that it is, and stop if not. To take the newest ntwk and
 Theater, in all of them together:
 
@@ -242,11 +258,14 @@ NTWK_LOCAL_WASMS=$(realpath ../ntwk/build) ./build.sh       # and the same for n
 
 ```
 app/     tickets-app, the root actor: spawns the node and the core, and restarts them
-rules/   tickets-rules, a package: the events, their order, who may write each, the sync policy
-core/    tickets-core's entry: composed with tickets-rules, ntwk-sync and ntwk-client into one actor
+rules/   tickets-rules, a package: the events, which count, their order, the sync policy
+core/    tickets-core's entry: composed with tickets-rules, ntwk-sync, ntwk-causal and ntwk-client into
+         one actor
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App: running it, calling the core),
-         names.rs (short names), oneshot.rs (the commands), merged.rs (what `merged` asks of gh), main.rs
-tests/   core.rs, apps syncing; commands.rs, the binary's commands against a keeper
+         names.rs (short names), oneshot.rs (the commands), merged.rs (what `merged` asks of gh),
+         migrate.rs (moving old stores), main.rs
+tests/   rules.rs, what counts; migrate.rs, moving old stores; core.rs, apps syncing;
+         commands.rs, the binary's commands against a keeper
 ```
 
 It's ntwk-chat's layout: a process has one Theater runtime with the root actor in it, which has
@@ -281,6 +300,8 @@ of it does is what `ntwk-tickets keep` does, in the same home, so only one of th
 
 ## Not yet
 
+- Writing what the rules accept as a ntwk of its own, for others to read: that needs a key for each node.
+  Each node works it out for itself.
 - Reaching a node on another machine: the core takes peers' addresses, but nothing asks you for one.
 - When things happened: events have an order, not a time.
 - A terminal or a page.
