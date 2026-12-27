@@ -333,6 +333,8 @@ struct State {
     coordinator: Option<String>,
     /// by id. One whose genesis isn't here yet too: its events may be stored before it, and wait
     projects: BTreeMap<String, Project>,
+    /// this node has its key, to sign what counts with
+    produces: bool,
     /// each ntwk the node told of, and the one these rules write of it: what they'd accept, if it's a project
     outputs: BTreeMap<String, String>,
     /// events of mine asked about, and whether a peer has shown it holds them
@@ -630,9 +632,16 @@ fn setup(node: String, watcher: String) -> Value {
     string((|| {
         node_use(node)?;
         let me = bare(ED25519, &node_key(KEY.to_string())?).to_string();
-        // this node is mine, whoever signs: so what it writes of its own is my node's word
-        node_vouch(KEY.to_string())?;
-        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), outputs: BTreeMap::new(), asked: BTreeMap::new() });
+        // This node is mine, whoever signs: so what it writes of its own is my node's word. One whose key
+        // isn't here is still a store, for me to read and write; what counts is written once the key is back
+        let produces = match node_vouch(KEY.to_string()) {
+            Ok(_) => true,
+            Err(e) => {
+                log(format!("tickets-rules: not writing what counts: {}", e));
+                false
+            }
+        };
+        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), produces, outputs: BTreeMap::new(), asked: BTreeMap::new() });
         // every event from the first, and the ones still to come
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
@@ -844,6 +853,9 @@ fn given(e: &Ev) -> Value {
 /// Of the events the node told of, the ids of all but the accepts these rules wrote: there may be as many as
 /// events, and they needn't be read. The node tells of what an output is of first, as it was there first
 fn read_of(stored: &[Value]) -> Vec<String> {
+    if !STATE.with(|st| st.produces) {
+        return stored.iter().map(|e| text(field(e, "id"))).collect();
+    }
     let mut ids = Vec::new();
     for e in stored {
         let ntwk = text(field(e, "sm"));
@@ -905,7 +917,7 @@ fn noted(msg: Vec<u8>) -> Value {
             (before != (p.here(), p.now.members.clone()), accepts)
         });
         policy |= changed;
-        if !accepts.is_empty() {
+        if !accepts.is_empty() && STATE.with(|st| st.produces) {
             // what the node couldn't take goes with the next ones, or at the next start
             if let Err(e) = write_accepts(format!("{}{}", ID, project), RULES.to_string(), list("accepted", accepts)) {
                 log(format!("tickets-rules: writing what counts of {}: {}", &project[..12], e));

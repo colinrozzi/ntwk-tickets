@@ -430,3 +430,59 @@ async fn a_store_gets_the_same_output_whenever_it_is_written() {
         drop(app);
     }
 }
+
+/// A store whose node's key isn't here (one shared with a container, say) is still a store: the app reads and
+/// writes tickets, and what counts is written once the key is back
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_its_nodes_key_an_app_works_and_writes_no_output() {
+    let me = Who::new(1);
+    let mut s = Store::default();
+    let p = s.write(&me, "", &[], &project(&[]));
+    s.write(&me, &p, &[&p], &ticket("t"));
+    let home = tempfile::tempdir().unwrap();
+    let node = home.path().join("node");
+    std::fs::create_dir(&node).unwrap();
+    std::fs::write(node.join("key"), "ntwk-node-elsewhere\n").unwrap();
+    let app = s.run(home.path(), &[0, 1]).await;
+    let mut tickets = Vec::new();
+    for _ in 0..100 {
+        tickets = app.tickets().await.unwrap();
+        if !tickets.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(tickets.len(), 1);
+    let mine = app.start("mine", &[]).await.unwrap();
+    for _ in 0..100 {
+        if app.projects().await.unwrap().iter().any(|p| p.here && p.id == mine) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(stored(home.path()).len(), 3, "what was there, and the new project");
+    drop(app);
+
+    // the key is back, for one with this store
+    let keys = home.path().join("keys");
+    std::fs::write(keys.join("ntwk-node-elsewhere.key"), "07".repeat(32)).unwrap();
+    let again = tempfile::tempdir().unwrap();
+    let to = again.path().join("node");
+    std::fs::create_dir_all(to.join("events")).unwrap();
+    for f in ["key", "log"] {
+        std::fs::copy(node.join(f), to.join(f)).unwrap();
+    }
+    for id in stored(home.path()) {
+        std::fs::copy(node.join("events").join(&id), to.join("events").join(&id)).unwrap();
+    }
+    let _app = App::run(Options { home: again.path().into(), keys, sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, signs: ntwk_tickets::Signs::Me }).await.unwrap();
+    for _ in 0..100 {
+        // the vouch; and of each project, the genesis of its output, and its accepts
+        if stored(again.path()).len() == 3 + 1 + 2 + 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(accepts(again.path(), &p).graph.len(), 2);
+    assert_eq!(accepts(again.path(), &format!("sha256:{mine}")).graph.len(), 1);
+}

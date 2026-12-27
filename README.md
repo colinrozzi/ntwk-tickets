@@ -91,7 +91,8 @@ and accept the ones that count:
   an accepting ntwk of its own, in its store beside the project. Its genesis names the project and the rules
   (`tickets 1`), and each other event names one that counts and follows the accepts of what that follows. It's
   signed with the node's key, for which you vouch, and isn't synced: every node writes the same, but for its key.
-  Each start writes what's missing, so a store from before this gets it by itself.
+  Each start writes what's missing, so a store from before this gets it by itself. A node whose key isn't there
+  works as ever, and writes it once the key is back.
   [ntwk's docs/ACCEPTING.md](https://github.com/colinrozzi/ntwk/blob/main/docs/ACCEPTING.md) has the format.
 - **Names:** a ticket goes by the shortest start of its id that's its own, at least 6 hex
   characters, as git does with commits (`t-3f9a2c`). No numbering, so no node has to hand them
