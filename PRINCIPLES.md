@@ -29,10 +29,17 @@ that didn't, or the other way round.
 They set its status and assignee. Only the creator names managers. Any member comments, links and opens
 tickets.
 
+**Why:** a person and the agent that coordinates for them sign with keys of their own, so with only a ticket's
+reporter and assignee running it, neither could run what the other opened. Letting only the creator would fix
+that one way. Letting every member would fix it both ways, but runners are members, so agents could close
+tickets too. Named managers work both ways, and keep runners out.
 
-**So:** a ticket's `owner` (whose runner opened it) is information, and gives no rights.
+**So:** a ticket's `owner` (whose runner opened it) is information, and gives no rights. A manager is judged as
+a member is, by what the author had seen, so being removed from the project ends it.
 
-*Decided 2026-12-26 (tickets t-5caabf46380f, option E, and t-e2fef8f8197b).*
+*Decided in building, ticket t-c2a75b6a650d (t-5caabf46380f before it was moved): option E there, the
+coordinator's choice of what the agent on it recommended. That what the author had seen is what's judged: ticket
+t-e2fef8f8197b, as above.*
 
 ## Every node writes what the rules accept
 
