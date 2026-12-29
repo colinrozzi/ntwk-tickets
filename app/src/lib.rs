@@ -2,7 +2,8 @@
 //!
 //! Its children are spawned from manifests with the blanks filled in: the core's lives beside it
 //! (`core/`), the node's is ntwk-host's, given through setup. Each asks for a share of what this
-//! actor was granted, and Theater refuses a child that asks for more.
+//! actor was granted, and Theater refuses a child that asks for more. What each runs is a built-in
+//! package of its host's, by the manifest's name, or the bytes given through setup-from.
 
 #![no_std]
 
@@ -52,7 +53,15 @@ enum Kind {
     Core,
 }
 
+/// The children's wasms, for as long as this runs: a child that ends is started again from them
+struct Wasms {
+    node: Vec<u8>,
+    core: Vec<u8>,
+}
+
 struct State {
+    /// none: its host has them built in, by the names in the manifests
+    wasms: Option<Wasms>,
     /// what the node runs with: ntwk's node/manifest.toml
     node_manifest: String,
     home: String,
@@ -123,9 +132,14 @@ fn get(f: impl FnOnce(&State) -> String) -> String {
 // ── children ────────────────────────────────────────────────────────────────
 
 /// Spawn a child from its manifest, and watch it
-fn spawn(manifest: String) -> Result<String, String> {
-    let none = |t: ValueType| Value::Option { inner_type: t, value: None };
-    let id = match rt_spawn(format!("inline:{}", manifest), none(ValueType::U64), none(ValueType::List(Box::new(ValueType::U8)))) {
+fn spawn(kind: Kind, manifest: String) -> Result<String, String> {
+    let init_state = Value::Option { inner_type: ValueType::U64, value: None };
+    let bytes = STATE.with(|st| {
+        let wasm = st.wasms.as_ref().map(|w| if kind == Kind::Node { &w.node } else { &w.core });
+        wasm.map(|w| Box::new(Value::List { elem_type: ValueType::U8, items: w.iter().map(|b| Value::U8(*b)).collect() }))
+    });
+    let wasm = Value::Option { inner_type: ValueType::List(Box::new(ValueType::U8)), value: bytes };
+    let id = match rt_spawn(format!("inline:{}", manifest), init_state, wasm) {
         Value::Result { value: Ok(v), .. } => match *v {
             Value::String(id) => id,
             other => return Err(format!("spawn: {:?}", other)),
@@ -139,7 +153,7 @@ fn spawn(manifest: String) -> Result<String, String> {
 
 fn start_node() -> Result<(), String> {
     let (manifest, store) = STATE.with(|st| (st.node_manifest.clone(), format!("{}/node", st.home)));
-    let id = spawn(manifest.replace("{store}", &store))?;
+    let id = spawn(Kind::Node, manifest.replace("{store}", &store))?;
     STATE.with_mut(|st| st.node = id);
     Ok(())
 }
@@ -151,7 +165,7 @@ fn start_core() -> Result<String, String> {
     if !other.is_empty() {
         keys.push_str(&format!(", \"{}\"", other));
     }
-    let id = spawn(CORE_MANIFEST.replace("{listen}", &sync).replace("{keys}", &keys))?;
+    let id = spawn(Kind::Core, CORE_MANIFEST.replace("{listen}", &sync).replace("{keys}", &keys))?;
     STATE.with_mut(|st| st.core = id.clone());
     let key = call(&id, "ntwk:tickets/peers.setup", vec![s(&node), s(&sync)])?;
     if other == COORDINATOR {
@@ -199,22 +213,37 @@ fn init(_config: Value) -> Value {
 
 #[export(name = "ntwk:tickets/app.setup")]
 fn setup(home: String, sync: String, node_manifest: String) -> Value {
-    set_up(home, sync, node_manifest, "")
+    set_up(home, sync, node_manifest, None, "")
 }
 
 #[export(name = "ntwk:tickets/app.setup-as-runner")]
 fn setup_as_runner(home: String, sync: String, node_manifest: String) -> Value {
-    set_up(home, sync, node_manifest, RUNNER)
+    set_up(home, sync, node_manifest, None, RUNNER)
 }
 
 #[export(name = "ntwk:tickets/app.setup-as-coordinator")]
 fn setup_as_coordinator(home: String, sync: String, node_manifest: String) -> Value {
-    set_up(home, sync, node_manifest, COORDINATOR)
+    set_up(home, sync, node_manifest, None, COORDINATOR)
 }
 
-fn set_up(home: String, sync: String, node_manifest: String, other: &'static str) -> Value {
+#[export(name = "ntwk:tickets/app.setup-from")]
+fn setup_from(home: String, sync: String, node_manifest: String, node_wasm: Vec<u8>, core_wasm: Vec<u8>) -> Value {
+    set_up(home, sync, node_manifest, Some(Wasms { node: node_wasm, core: core_wasm }), "")
+}
+
+#[export(name = "ntwk:tickets/app.setup-from-as-runner")]
+fn setup_from_as_runner(home: String, sync: String, node_manifest: String, node_wasm: Vec<u8>, core_wasm: Vec<u8>) -> Value {
+    set_up(home, sync, node_manifest, Some(Wasms { node: node_wasm, core: core_wasm }), RUNNER)
+}
+
+#[export(name = "ntwk:tickets/app.setup-from-as-coordinator")]
+fn setup_from_as_coordinator(home: String, sync: String, node_manifest: String, node_wasm: Vec<u8>, core_wasm: Vec<u8>) -> Value {
+    set_up(home, sync, node_manifest, Some(Wasms { node: node_wasm, core: core_wasm }), COORDINATOR)
+}
+
+fn set_up(home: String, sync: String, node_manifest: String, wasms: Option<Wasms>, other: &'static str) -> Value {
     let r = (|| {
-        STATE.set(State { node_manifest, home, sync, other, node: String::new(), core: String::new(), stopping: Vec::new(), restarts: 0 });
+        STATE.set(State { wasms, node_manifest, home, sync, other, node: String::new(), core: String::new(), stopping: Vec::new(), restarts: 0 });
         start_node()?;
         start_core()?;
         Ok(Value::String(get(|st| st.core.clone())))
