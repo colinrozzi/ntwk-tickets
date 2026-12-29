@@ -2,6 +2,7 @@
 //! syncing over loopback.
 
 mod accepts;
+mod stalls;
 
 use std::path::Path;
 use std::time::Duration;
@@ -314,4 +315,57 @@ async fn a_core_started_again_still_signs_as_the_coordinator() {
     project(&app, &p, 2).await;
     let t = app.open(&p, "x", "").await.unwrap();
     assert_eq!(ticket(&app, &t, 0).await.0.reporter, app.writer());
+}
+
+/// Two nodes of mine sync with a third at once, as an app and a command beside a keeper's do: each gets
+/// what the other says, through it. And one goes and comes back while the other stays
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_of_my_nodes_sync_with_a_third_at_once() {
+    let keys = tempfile::tempdir().unwrap();
+    let (k, a, b) = tokio::join!(peer(keys.path()), peer(keys.path()), peer(keys.path()));
+    let p = k.core.start("ntwk", &[]).await.unwrap();
+    project(&k.core, &p, 1).await;
+    let t = k.core.open(&p, "x", "").await.unwrap();
+    let (x, y) = tokio::join!(a.core.add_peer(k.core.listen()), b.core.add_peer(k.core.listen()));
+    x.and(y).unwrap();
+    ticket(&a.core, &t, 0).await;
+    ticket(&b.core, &t, 0).await;
+    a.core.comment(&t, "from a").await.unwrap();
+    ticket(&b.core, &t, 1).await;
+    b.core.comment(&t, "from b").await.unwrap();
+    assert_eq!(texts(&ticket(&a.core, &t, 2).await.1), ["from a", "from b"]);
+
+    let (old, _) = a.core.core().await.unwrap();
+    a.core.runtime().stop(old).await.unwrap();
+    b.core.comment(&t, "while a was away").await.unwrap();
+    until("another core", &a.core, || async { Ok(a.core.core().await.ok().filter(|(id, _)| *id != old)) }).await;
+    a.core.add_peer(k.core.listen()).await.unwrap();
+    ticket(&a.core, &t, 3).await;
+    a.core.comment(&t, "a again").await.unwrap();
+    ticket(&b.core, &t, 4).await;
+    b.core.comment(&t, "b still").await.unwrap();
+    assert_eq!(texts(&ticket(&a.core, &t, 5).await.1), ["from a", "from b", "while a was away", "a again", "b still"]);
+}
+
+/// A node of mine that stops reading holds up no other of mine: another connects, gets everything, and is
+/// heard. One whose ntwk is older is dropped first, which takes a little longer
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_stops_reading_holds_up_no_other() {
+    for before in [false, true] {
+        let keys = tempfile::tempdir().unwrap();
+        let (k, b) = tokio::join!(peer(keys.path()), peer(keys.path()));
+        let p = k.core.start("ntwk", &[]).await.unwrap();
+        project(&k.core, &p, 1).await;
+        // more than the sockets hold
+        let mut t = String::new();
+        for n in 0..7 {
+            t = k.core.open(&p, &n.to_string(), &"x".repeat(900 << 10)).await.unwrap();
+        }
+        ticket(&k.core, &t, 0).await;
+        let _stopped = stalls::stops_reading(keys.path(), k.core.listen(), before).await;
+        b.core.add_peer(k.core.listen()).await.unwrap();
+        until("all the tickets", &b.core, || async { Ok((b.core.tickets().await?.len() == 7).then_some(())) }).await;
+        b.core.comment(&t, "heard").await.unwrap();
+        ticket(&k.core, &t, 1).await;
+    }
 }

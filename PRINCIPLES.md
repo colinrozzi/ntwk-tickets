@@ -44,7 +44,7 @@ t-e2fef8f8197b, as above.*
 ## Every node writes what the rules accept
 
 The rules are a state machine from a project's ntwk to an accepting one, whose events mirror the graph of the
-ones they accept (ntwk's principles, and its docs/ACCEPTING.md). Every node that runs the rules writes one for
+ones they accept (ntwk's principles, and its accepting/README.md). Every node that runs the rules writes one for
 each project, signed with its own key: the keeper's and each command's.
 
 **Why:** the ticket viewer and the ntwk explorer can then read what counts without running the rules. The rules

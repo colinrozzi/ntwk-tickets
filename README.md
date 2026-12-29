@@ -93,7 +93,7 @@ and accept the ones that count:
   signed with the node's key, for which you vouch, and isn't synced: every node writes the same, but for its key.
   Each start writes what's missing, so a store from before this gets it by itself. A node whose key isn't there
   works as ever, and writes it once the key is back.
-  [ntwk's docs/ACCEPTING.md](https://github.com/colinrozzi/ntwk/blob/main/docs/ACCEPTING.md) has the format.
+  [ntwk's accepting/README.md](https://github.com/colinrozzi/ntwk/blob/main/accepting/README.md) has the format.
 - **Names:** a ticket goes by the shortest start of its id that's its own, at least 6 hex
   characters, as git does with commits (`t-3f9a2c`). No numbering, so no node has to hand them
   out. A project goes by its name, or the start of its id if two share one. Commands take any longer
@@ -223,7 +223,7 @@ nix develop                                 # the shell build.sh runs in: Rust, 
 ```
 
 ntwk's and Theater's crates are git dependencies, pinned by the Cargo.locks. The wasms the core is
-composed with (ntwk-sync, ntwk-causal and ntwk-client), and the node and syncer that ntwk-host and
+composed with (ntwk-sync, ntwk-causal, ntwk-client and ntwk-accepting), and the node and syncer that ntwk-host and
 ntwk-syncer embed, are packages of ntwk's flake, pinned by flake.lock. So ntwk's revision is pinned twice, and has to be the same in
 both: `./build.sh` and `nix build` check that it is, and stop if not. To take the newest ntwk and
 Theater, in all of them together:
@@ -266,7 +266,7 @@ NTWK_LOCAL_WASMS=$(realpath ../ntwk/build) ./build.sh       # and the same for n
 ```
 app/     tickets-app, the root actor: spawns the node and the core, and restarts them
 rules/   tickets-rules, a package: the events, which count, their order, the sync policy
-core/    tickets-core's entry: composed with tickets-rules, ntwk-sync, ntwk-causal and ntwk-client into
+core/    tickets-core's entry: composed with tickets-rules, ntwk-sync, ntwk-causal, ntwk-client and ntwk-accepting into
          one actor
 src/     the host: runtime.rs (the runtime and the root), lib.rs (App: running it, calling the core),
          names.rs (short names), oneshot.rs (the commands), merged.rs (what `merged` asks of gh),

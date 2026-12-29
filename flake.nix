@@ -69,7 +69,8 @@
             cp ${wasms}/ntwk-node.wasm $out/
             cp ${ntwk}/node/manifest.toml $out/ntwk-node.toml
             ntwk-compose -o $out/tickets-core.wasm ${wasm "core"}/tickets_core.wasm \
-              ${wasm "rules"}/tickets_rules.wasm ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-causal.wasm ${wasms}/ntwk-client.wasm
+              ${wasm "rules"}/tickets_rules.wasm ${wasms}/ntwk-sync.wasm ${wasms}/ntwk-causal.wasm ${wasms}/ntwk-client.wasm \
+              ${wasms}/ntwk-accepting.wasm
           '';
 
           default =
