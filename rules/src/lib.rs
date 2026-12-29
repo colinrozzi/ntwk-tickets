@@ -5,7 +5,7 @@
 //! been, so it judges each once, by the accepted events it descends from (`Project::deliver`). It learns
 //! of events from the node's watch only (the tickets core passes each notification to `noted`), so an
 //! event this node writes counts when the node has stored it, like any other. What it accepts it has
-//! ntwk-client write, as a ntwk of this node's own.
+//! ntwk-accepting write, as a ntwk of this node's own.
 //!
 //! Ids and keys are bare hex in here, as in all this exports. They're named with their algorithm in
 //! bodies, and by the node.
@@ -51,9 +51,9 @@ fn node_events(ids: Vec<String>) -> Value;
 fn node_watch(watcher: String, sms: Value, since: Value) -> Result<String, String>;
 #[import(module = "ntwk:client/identity", name = "vouch")]
 fn node_vouch(person: String) -> Result<Vec<u8>, String>;
-#[import(module = "ntwk:client/accepting", name = "accept")]
+#[import(module = "ntwk:accepting/output", name = "accept")]
 fn write_accepts(input: String, rules: String, events: Value) -> Result<String, String>;
-#[import(module = "ntwk:client/accepting", name = "output")]
+#[import(module = "ntwk:accepting/output", name = "id")]
 fn output(input: String, rules: String) -> Result<String, String>;
 #[import(module = "ntwk:client/events", name = "read")]
 fn read_event(text: Vec<u8>) -> Value;
@@ -254,7 +254,7 @@ impl Project {
         e.follows = follows;
     }
 
-    /// An accepted event as ntwk-client writes its accept; none for one that was rejected
+    /// An accepted event as ntwk-accepting writes its accept; none for one that was rejected
     fn accept(&self, id: &str) -> Option<Value> {
         let e = self.events.get(id).filter(|e| e.depth.is_some())?;
         Some(rec("accepted", vec![("event", s(&format!("{}{}", ID, id))), ("follows", strings(&named(e.follows.iter().cloned())))]))

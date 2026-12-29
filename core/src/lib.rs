@@ -38,6 +38,8 @@ fn tcp_listen(address: String) -> Result<String, String>;
 fn tcp_activate(conn: String) -> Result<(), String>;
 #[import(module = "theater:simple/tcp", name = "set-active")]
 fn tcp_set_active(conn: String, mode: String) -> Result<(), String>;
+#[import(module = "theater:simple/tcp", name = "set-write-timeout")]
+fn tcp_set_write_timeout(ms: u64) -> Result<(), String>;
 #[import(module = "theater:simple/tcp", name = "send")]
 fn tcp_send(conn: String, data: Vec<u8>) -> Result<u64, String>;
 #[import(module = "theater:simple/tcp", name = "close")]
@@ -98,6 +100,11 @@ fn sync_stored(events: Value) -> Value;
 fn sync_refresh() -> Value;
 #[import(module = "ntwk:sync/protocol", name = "peers")]
 fn sync_peers() -> Value;
+
+/// How long a send may take. The protocol sends a peer only what it says it takes, which the sockets
+/// hold, so only one that doesn't say (its ntwk is older) and isn't reading gets here: while it does,
+/// every other peer waits, so it's soon dropped. Well under the 30 s a caller of this actor waits
+const SEND_MS: u64 = 10_000;
 
 struct Peer {
     address: String,
@@ -165,20 +172,29 @@ fn ready() -> Result<(), String> {
 
 // ── the protocol, on TCP ────────────────────────────────────────────────────
 
+/// Send on a connection; one it fails on is dropped, as part of a frame may have gone, so nothing can
+/// follow it
+fn send(conn: &str, data: Vec<u8>) {
+    if let Err(e) = tcp_send(conn.to_string(), data) {
+        drop_conn(conn, &format!("send: {}", e));
+    }
+}
+
+fn drop_conn(conn: &str, why: &str) {
+    log(format!("tickets-core: dropping {}: {}", conn, why));
+    let _ = tcp_close(conn.to_string());
+    sync_closed(conn.to_string());
+    forget(conn);
+}
+
 fn act(out: Value) {
-    for send in items(field(&out, "send")) {
-        let conn = text(field(send, "conn"));
-        let data: Vec<u8> = items(field(send, "data")).iter().filter_map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect();
-        if let Err(e) = tcp_send(conn.clone(), data) {
-            log(format!("tickets-core: send on {}: {}", conn, e));
-        }
+    for m in items(field(&out, "send")) {
+        let conn = text(field(m, "conn"));
+        let data: Vec<u8> = items(field(m, "data")).iter().filter_map(|x| if let Value::U8(b) = x { Some(*b) } else { None }).collect();
+        send(&conn, data);
     }
     for close in items(field(&out, "close")) {
-        let conn = text(field(close, "conn"));
-        log(format!("tickets-core: dropping {}: {}", conn, text(field(close, "why"))));
-        let _ = tcp_close(conn.clone());
-        sync_closed(conn.clone());
-        forget(&conn);
+        drop_conn(&text(field(close, "conn")), &text(field(close, "why")));
     }
 }
 
@@ -331,7 +347,7 @@ fn reached(project: String, id: String, key: String) -> Value {
             };
             let active = items(field(p, "scopes")).iter().any(|sc| text(Some(sc)) == project);
             if active && (key.is_empty() || key == theirs) {
-                let _ = tcp_send(text(field(p, "conn")), format!("{}\n{}", ask.len(), ask).into_bytes());
+                send(&text(field(p, "conn")), format!("{}\n{}", ask.len(), ask).into_bytes());
             }
         }
         false
@@ -347,6 +363,7 @@ fn setup(node: String, listen: String) -> Value {
         STATE.set(State { peers: Vec::new() });
         register()?;
         let me = rules_setup(node, self_id())?;
+        tcp_set_write_timeout(SEND_MS)?;
         tcp_listen(listen.clone()).map_err(|e| format!("listening on {}: {}", listen, e))?;
         log(format!("tickets-core: {} syncing on {}", &me[..8], listen));
         Ok(me)
@@ -496,11 +513,7 @@ fn drop_stale() {
         let Some(Value::Option { value: Some(key), .. }) = field(p, "key") else { continue };
         let shared = rules_shared(text(Some(key)));
         if items(field(p, "scopes")).iter().any(|sc| !shared.contains(&text(Some(sc)))) {
-            let conn = text(field(p, "conn"));
-            log(format!("tickets-core: dropping {}: no longer a member of a project", conn));
-            let _ = tcp_close(conn.clone());
-            sync_closed(conn.clone());
-            forget(&conn);
+            drop_conn(&text(field(p, "conn")), "no longer a member of a project");
         }
     }
 }

@@ -1,5 +1,5 @@
 // The tickets core: one actor, this entry composed with tickets-rules (projects and tickets),
-// ntwk-sync (the protocol), ntwk-causal (events after their parents) and ntwk-client (the node). The
+// ntwk-sync (the protocol), ntwk-causal (events after their parents), ntwk-client (the node) and ntwk-accepting. The
 // entry owns the actor's surface: the interface front ends call (ntwk:tickets/core), the one its host
 // calls (ntwk:tickets/peers), and Theater's callbacks for its sync connections and its node's watch.
 
@@ -110,6 +110,7 @@ imports {
         activate: func(connection-id: string) -> result<_, string>,
         set-active: func(connection-id: string, mode: string) -> result<_, string>,
         send: func(connection-id: string, data: list<u8>) -> result<u64, string>,
+        set-write-timeout: func(timeout-ms: u64) -> result<_, string>,
         close: func(connection-id: string) -> result<_, string>,
     }
     theater:simple/message-server-host {

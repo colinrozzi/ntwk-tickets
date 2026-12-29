@@ -1,7 +1,7 @@
 // The rules of projects and tickets: what their events say, which of them count, the order they're
 // in, and who they sync with. A package: the tickets core links it with ntwk-sync (to which it
-// gives ntwk:sync/app), ntwk-causal (which hands it events after their parents) and ntwk-client (its
-// node).
+// gives ntwk:sync/app), ntwk-causal (which hands it events after their parents), ntwk-client (its
+// node) and ntwk-accepting (what it accepts).
 //
 // A project is a ntwk: its genesis says what it is, and all that happens in it, its tickets too, is an
 // event of it. These rules are a state machine over that: they take the ntwk any signed event can
@@ -39,7 +39,7 @@
 // key says whether it's a member. A new event's parents are this graph's heads (what nothing accepted
 // follows), so it descends from all its author has seen that counts.
 //
-// What's accepted is written, too, as a ntwk of this node's own (ntwk's docs/ACCEPTING.md): an event for
+// What's accepted is written, too, as a ntwk of this node's own (ntwk's accepting/README.md): an event for
 // each accepted one, that names it and follows the accepts of what that follows. So others can read what
 // counts without these rules. It's signed with the node's key, for which ntwk-me vouches. Every node writes
 // its own, the same but for that key, and none is synced: whoever has a project works it out.
@@ -217,9 +217,11 @@ imports {
         node-key: func() -> result<node-key, string>,
         vouch: func(person: string) -> result<list<u8>, string>,
     }
-    ntwk:client/accepting {
+    // ntwk-accepting's (../ntwk/accepting/package/accepting.pact)
+    ntwk:accepting/output {
         accept: func(input: string, rules: string, events: list<accepted>) -> result<string, string>,
-        output: func(input: string, rules: string) -> result<string, string>,
+        id: func(input: string, rules: string) -> result<string, string>,
+        accepted: func(input: string, rules: string) -> result<list<string>, string>,
     }
     // ntwk-causal's (../ntwk/causal/package/causal.pact)
     ntwk:causal/delivery {
