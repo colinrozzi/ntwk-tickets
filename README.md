@@ -272,7 +272,7 @@ src/     the host: runtime.rs (the runtime and the root), lib.rs (App: running i
          names.rs (short names), oneshot.rs (the commands), merged.rs (what `merged` asks of gh),
          migrate.rs (moving old stores), main.rs
 tests/   rules.rs, what counts; migrate.rs, moving old stores; core.rs, apps syncing;
-         commands.rs, the binary's commands against a keeper
+         commands.rs, the binary's commands against a keeper; app.rs, the app from its wasms' bytes
 ```
 
 It's ntwk-chat's layout: a process has one Theater runtime with the root actor in it, which has
@@ -305,6 +305,12 @@ of it does is what `ntwk-tickets keep` does, in the same home, so only one of th
   address to sync on, and `ntwk-node.toml`'s text;
 - list that address in `$NTWK_PEERS/tickets`, and call `ntwk:tickets/peers.add-peer` with each other one
   there, and `ntwk:tickets/peers.tick` every few seconds.
+
+A host needn't have `ntwk-node` and `tickets-core` built in. Whoever spawns the app can find their wasms itself, by their
+`pack:` names say, and give them to `ntwk:tickets/app.setup-from`, after `setup`'s three texts: the node's, then the
+core's. Its grant of `runtime` is then children, and not built-in only, which would refuse them.
+`setup-from-as-runner` and `setup-from-as-coordinator` are to it as `setup-as-...` are to `setup`. A keeper still uses
+`setup`, and has the packages by name, until it resolves `pack:` names itself.
 
 ## Not yet
 

@@ -56,3 +56,14 @@ out again at each start, and only what's missing is written: a store from before
 
 *That the rules accept: decided 2026-12-26 and 2026-12-27 (ticket t-e2fef8f8197b). That every node writes it, and
 none syncs it: decided in building, ticket t-adc6a01ef41f.*
+
+## A package's name is resolved where the spawner is
+
+Never in a table of the host's. The runtime is given bytes.
+
+**So:** the app takes its children's wasms from whoever spawns it (`ntwk:tickets/app.setup-from`), who found them by
+their `pack:` names, and keeps them, as it starts a child again from the same bytes. `setup`, whose children the host
+has built in by name, stays only until a keeper resolves `pack:` names itself.
+
+*Colin, 2026-12-28 (ticket t-ba9a91b67b52). That the app keeps the bytes, and doesn't ask for them again: decided in
+building, there: what it started with may no longer be there to ask, and a restart shouldn't change what runs.*
