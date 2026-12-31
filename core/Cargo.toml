@@ -10,7 +10,7 @@ description = "The tickets core's entry: composed with tickets-rules, ntwk-sync 
 crate-type = ["cdylib"]
 
 [dependencies]
-packr-guest = "0.24"
+packr-guest = "0.26"
 theater-guest = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 
 [profile.release]
