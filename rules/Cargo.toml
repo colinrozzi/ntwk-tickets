@@ -10,7 +10,7 @@ description = "The rules of projects and tickets, as a packr package: events, or
 crate-type = ["cdylib"]
 
 [dependencies]
-packr-guest = "0.24"
+packr-guest = "0.26"
 theater-guest = { git = "https://github.com/colinrozzi/theater", branch = "main" }
 
 [profile.release]
