@@ -71,9 +71,9 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             "--all" if command == "project" => a.all = true,
             "--as" => match value()?.as_str() {
                 "coordinator" => a.signs = Signs::Coordinator,
-                // what an agent says, links and opens. Status and assignee are a person's to set
-                "runner" if matches!(command, "comment" | "link" | "new") => a.signs = Signs::Runner,
-                "runner" => return Err(format!("{command} has no --as runner: only comment, link and new do")),
+                // what an agent says, links and opens, and how the ticket it was given stands. Whose it is stays a person's to set
+                "runner" if matches!(command, "comment" | "link" | "new" | "status") => a.signs = Signs::Runner,
+                "runner" => return Err(format!("{command} has no --as runner: only comment, link, new and status do")),
                 who => return Err(format!("--as is coordinator or runner, not {who}")),
             },
             "--timeout" => {
@@ -571,7 +571,7 @@ mod tests {
             ("comment", vec!["t-123456"]),
             ("link", vec!["t-123456", "a", "b"]),
             ("status", vec!["t-123456", "done", "--timeout", "0"]),
-            ("status", vec!["--as", "runner", "t-123456", "done"]),
+            ("assign", vec!["--as", "runner", "t-123456", "me"]),
             ("merged", vec!["--as", "runner"]),
             ("me", vec!["--as", "runner"]),
             ("project", vec!["add", "k"]),

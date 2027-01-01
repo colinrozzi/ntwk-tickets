@@ -57,7 +57,7 @@ fn rules_manager(project: String, key: String) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "open")]
 fn rules_open(project: String, title: String, body: String, parent: String, as_runner: bool) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "status")]
-fn rules_status(ticket: String, status: String) -> Result<String, String>;
+fn rules_status(ticket: String, status: String, as_runner: bool) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "assign")]
 fn rules_assign(ticket: String, key: String) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "comment")]
@@ -225,8 +225,8 @@ fn open(project: String, title: String, body: String, parent: String, as_runner:
 }
 
 #[export(name = "ntwk:tickets/core.status")]
-fn status(ticket: String, status: String) -> Value {
-    string(ready().and_then(|_| rules_status(ticket, status)))
+fn status(ticket: String, status: String, as_runner: bool) -> Value {
+    string(ready().and_then(|_| rules_status(ticket, status, as_runner)))
 }
 
 #[export(name = "ntwk:tickets/core.assign")]

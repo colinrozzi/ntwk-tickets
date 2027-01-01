@@ -34,7 +34,9 @@ const USAGE: &str = "usage: ntwk-tickets keep                  a node that stays
          show <ticket>
          merged [--project <project>] [<ticket>...]
                                             make the tickets whose PRs are merged done (asks gh)
-         status <ticket> <status>           open, in-progress, done or closed
+         status [--as runner] <ticket> <status>
+                                            open, in-progress, done or closed. As runner: of a ticket
+                                            that is assigned to it, by its agent
          assign <ticket> <key|me>
          comment [--as runner] <ticket> <text...>
          link [--as runner] <ticket> <url-or-ref>

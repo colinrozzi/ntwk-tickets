@@ -787,12 +787,12 @@ fn open(project: String, title: String, body: String, parent: String, as_runner:
 }
 
 #[export(name = "ntwk:tickets/rules.status")]
-fn status(ticket: String, status: String) -> Value {
+fn status(ticket: String, status: String, as_runner: bool) -> Value {
     string((|| {
         if !STATUSES.contains(&status.as_str()) {
             return Err(format!("a status is one of {}", STATUSES.join(", ")));
         }
-        write_on(&ticket, signer(false), true, "status", &format!("status {}\n", status), |_| Ok(()))
+        write_on(&ticket, signer(as_runner), true, "status", &format!("status {}\n", status), |_| Ok(()))
     })())
 }
 

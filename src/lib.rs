@@ -92,7 +92,7 @@ pub struct Peer {
 pub enum Signs {
     /// you, with `ntwk-me`
     Me,
-    /// comments, links and new tickets by this machine's runner, for one of its agents, with
+    /// comments, links, statuses and new tickets by this machine's runner, for one of its agents, with
     /// `ntwk-runner`, which has to be there; anything else by you
     Runner,
     /// everything by the agent that coordinates the others for you, with `ntwk-coordinator`, made if
@@ -395,7 +395,7 @@ impl App {
 
     /// One of [`STATUSES`]
     pub async fn set_status(&self, ticket: &str, status: &str) -> Result<String, String> {
-        self.call("status", vec![s(ticket), s(status)]).await.map(text)
+        self.call("status", vec![s(ticket), s(status), Value::Bool(self.as_runner)]).await.map(text)
     }
 
     /// Give a ticket to a member of its project, by key
