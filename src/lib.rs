@@ -70,8 +70,8 @@ pub struct Ticket {
     pub status: String,
     /// the last of its plans, by id
     pub plan: Option<String>,
-    /// what the last review of that plan says, one of [`VERDICTS`]; none yet, if none. It's approved if
-    /// this is `approve`
+    /// how that plan stands, one of [`VERDICTS`]: `approve` if any review of it says so, else what the last one
+    /// says; none while it has none
     pub verdict: Option<String>,
     pub comments: u32,
     pub links: u32,

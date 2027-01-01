@@ -139,7 +139,7 @@ struct Ticket {
     assignee: Option<String>,
     /// its plans
     plans: BTreeSet<String>,
-    /// the last of them, and what the last review of that one says
+    /// the last of them, and how it stands: approved once any review of it is, and else as the last one says
     plan: Option<String>,
     verdict: Option<String>,
     /// what happened to it, in order, by id
@@ -178,8 +178,8 @@ impl Sight {
                         t.plan = Some(e.id.clone());
                         t.verdict = None;
                     }
-                    // one of an earlier plan says nothing of this one
-                    "plan-review" if t.plan.as_deref() == Some(e.id("plan")) => t.verdict = Some(e.get("verdict").to_string()),
+                    // one of an earlier plan says nothing of this one, and nothing but a newer plan ends an approval
+                    "plan-review" if t.plan.as_deref() == Some(e.id("plan")) && t.verdict.as_deref() != Some("approve") => t.verdict = Some(e.get("verdict").to_string()),
                     _ => {}
                 }
                 t.changes.push(e.id.clone());

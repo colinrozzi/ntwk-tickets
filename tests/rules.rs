@@ -551,9 +551,10 @@ async fn a_plan_or_a_review_that_is_not_one_does_not_count() {
     assert_eq!(stands(&tickets[1].0), (hex_of_id(&theirs), None));
 }
 
-/// How a plan stands is what the last review of the last plan says, in the order every node has
+/// A ticket is approved if any review of its last plan says so, in whatever order; else its plan stands as the last
+/// review says, in the order every node has
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_ticket_is_approved_by_the_last_review_of_its_last_plan() {
+async fn a_ticket_is_approved_by_any_review_of_its_last_plan() {
     let (me, a, b) = (Who::new(1), Who::new(2), Who::new(3));
     let mut s = Store::default();
     let p = s.write(&me, "", &[], &project(&[&a, &b]));
@@ -569,17 +570,24 @@ async fn a_ticket_is_approved_by_the_last_review_of_its_last_plan() {
     s.write(&me, &p, &[&t], &comment(&t, "plan: approve"));
     want.insert("unplanned".to_string(), (None, None));
 
-    // each review takes the last one's place
+    // until one approves it, each review takes the last one's place
+    let (t, one) = start(&mut s, "asked");
+    let x = s.write(&b, &p, &[&one], &review(&t, &one, "changes", "no"));
+    s.write(&b, &p, &[&x], &review(&t, &one, "ask", "why?"));
+    want.insert("asked".into(), say(&one, Some("ask")));
+
     let (t, one) = start(&mut s, "approved at last");
     let x = s.write(&b, &p, &[&one], &review(&t, &one, "changes", "no"));
     let x = s.write(&b, &p, &[&x], &review(&t, &one, "ask", "why?"));
     s.write(&b, &p, &[&x], &review(&t, &one, "approve", ""));
     want.insert("approved at last".into(), say(&one, Some("approve")));
 
-    let (t, one) = start(&mut s, "approval taken back");
+    // and after that none does, by whoever
+    let (t, one) = start(&mut s, "approved, and then doubted");
     let x = s.write(&b, &p, &[&one], &review(&t, &one, "approve", ""));
-    s.write(&b, &p, &[&x], &review(&t, &one, "changes", "wait"));
-    want.insert("approval taken back".into(), say(&one, Some("changes")));
+    let x = s.write(&b, &p, &[&x], &review(&t, &one, "changes", "wait"));
+    s.write(&a, &p, &[&x], &review(&t, &one, "ask", "sure?"));
+    want.insert("approved, and then doubted".into(), say(&one, Some("approve")));
 
     // a newer plan is yet to be reviewed, also if one of the older comes after it
     let (t, one) = start(&mut s, "planned again");
@@ -597,12 +605,18 @@ async fn a_ticket_is_approved_by_the_last_review_of_its_last_plan() {
         let two = s.write(&a, &p, &[if n % 2 == 0 { &one } else { &x }], &plan(&t, &["ntwk"], "two"));
         want.insert(title, say(&two, None));
 
-        // two that hadn't seen each other: the one with the later id, on every node
+        // two that hadn't seen each other: approved, whichever is first
         let title = format!("two reviews at once {n}");
         let (t, one) = start(&mut s, &title);
-        let yes = s.write(&a, &p, &[&one], &review(&t, &one, "approve", &n.to_string()));
+        s.write(&a, &p, &[&one], &review(&t, &one, "approve", &n.to_string()));
+        s.write(&b, &p, &[&one], &review(&t, &one, "changes", "no"));
+        want.insert(title, say(&one, Some("approve")));
+        // and if neither approves, the one with the later id, on every node
+        let title = format!("two doubts at once {n}");
+        let (t, one) = start(&mut s, &title);
+        let ask = s.write(&a, &p, &[&one], &review(&t, &one, "ask", &n.to_string()));
         let no = s.write(&b, &p, &[&one], &review(&t, &one, "changes", "no"));
-        want.insert(title, say(&one, Some(if yes > no { "approve" } else { "changes" })));
+        want.insert(title, say(&one, Some(if ask > no { "ask" } else { "changes" })));
 
         // two plans, of which one is approved: it's the ticket's only if it's the later
         let title = format!("two plans at once {n}");

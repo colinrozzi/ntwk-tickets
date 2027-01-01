@@ -619,6 +619,8 @@ async fn a_ticket_is_planned_and_its_plan_reviewed() {
     assert_eq!((text(&t["plan"]), text(&t["verdict"])), (one.as_str(), "changes"));
     let t = me.json(&["review", name, &one, "approve"]).await;
     assert_eq!(text(&t["verdict"]), "approve");
+    let t = me.json(&["review", name, &one, "changes", "on second thought"]).await;
+    assert_eq!(text(&t["verdict"]), "approve", "only a newer plan ends that");
     let shown = me.ok(&["show", name]).await;
     let at = |x: String| shown.find(&x).unwrap_or_else(|| panic!("no {x:?} in {shown}"));
     let (id, mine) = (&one[..12], text(&t["reporter"]));
@@ -637,5 +639,5 @@ async fn a_ticket_is_planned_and_its_plan_reviewed() {
     let whole = me.json(&["show", name]).await;
     let changes: Vec<_> = whole["changes"].as_array().unwrap().iter().map(|c| (text(&c["kind"]), c["targets"].as_array().unwrap().len(), c["plan"].as_str(), c["verdict"].as_str())).collect();
     let one = Some(one.as_str());
-    assert_eq!(changes, [("plan", 2, None, None), ("plan-review", 0, one, Some("changes")), ("plan-review", 0, one, Some("approve")), ("plan", 1, None, None)]);
+    assert_eq!(changes, [("plan", 2, None, None), ("plan-review", 0, one, Some("changes")), ("plan-review", 0, one, Some("approve")), ("plan-review", 0, one, Some("changes")), ("plan", 1, None, None)]);
 }

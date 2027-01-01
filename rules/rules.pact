@@ -45,10 +45,10 @@
 // parents, or, for one that doesn't count, that one's nearest ancestors that do. The order is this
 // graph's, by depth (the genesis 0, any other one more than the deepest it follows), then id. The last
 // status in that order is a ticket's status, the last assign its assignee, and the last add or remove of a
-// key says whether it's a member. The last plan is a ticket's plan, and the last review of that one is how it
-// stands: a review of another plan says nothing of it, wherever it is in the order. A new event's
-// parents are this graph's heads (what nothing accepted
-// follows), so it descends from all its author has seen that counts.
+// key says whether it's a member. The last plan is a ticket's plan, and it's approved if any review of that one
+// says approve, whatever the others say and whenever; else it stands as the last one says. A review of another
+// plan says nothing of it, wherever it is in the order. A new event's parents are this graph's heads (what
+// nothing accepted follows), so it descends from all its author has seen that counts.
 //
 // What's accepted is written, too, as a ntwk of this node's own (ntwk's accepting/README.md): an event for
 // each accepted one, that names it and follows the accepts of what that follows. So others can read what
@@ -112,8 +112,8 @@ record ticket {
     status: string,
     // the last of its plans, by id, or "" for none
     plan: string,
-    // what the last review of that plan says: approve, changes or ask, or "" while there's none. So it's
-    // approved if this is approve, and a newer plan isn't until it's reviewed
+    // how that plan stands: approve, if any review of it says so; else what the last one says, changes or
+    // ask; or "" while there's none. So a newer plan isn't approved until a review of it says so
     verdict: string,
     comments: u32,
     links: u32,

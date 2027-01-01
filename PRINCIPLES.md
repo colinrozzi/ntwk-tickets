@@ -66,17 +66,21 @@ the rules know. Anything else is refused. What's only for people to read stays a
 
 ## Approval is read off a ticket, not set
 
-A ticket is approved if the last review of its last plan approves it. No status says so, and no one writes it.
+A ticket is approved if any review of its last plan approves it. No status says so, and no one writes it.
 
 **Why:** the plans and reviews say it already. A status beside them could say something else, and someone would have to take it
 back when there's a newer plan. This way a newer plan isn't approved, by itself.
 
-**So:** the rules work it out, and give `plan` and `verdict`, so no reader folds the events itself. Statuses stay `open`,
+**So:** a `changes` or `ask` doesn't take an approval back, whenever it comes; whoever wants something else done writes a
+newer plan. The order of two reviews never decides whether a plan is approved.
+
+The rules work it out, and give `plan` and `verdict`, so no reader folds the events itself. Statuses stay `open`,
 `in-progress`, `done` and `closed`. Any member may plan and review, as they may comment: a runner signs for all its
 agents, so the rules couldn't refuse a review of one's own plan. It's a record, not a lock.
 
 *That it's read, that a newer plan resets it, and no new status: ticket t-a4da54ad7e12, as agreed with Colin, 2027-01-01.
-That the last review decides, so that an approval can be taken back, and that a target is a repo's name, as a path is one
+That any approval is enough, and only a newer plan ends it: Colin's decision there, 2027-01-01, as the coordinator passed it on;
+the plan had the last review decide. That a target is a repo's name, as a path is one
 machine's: decided in building, there, by its plan and that plan's review.*
 
 ## Every node writes what the rules accept

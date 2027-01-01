@@ -42,8 +42,8 @@ record ticket {
     status: string,
     // the last of its plans, by id, or "" for none
     plan: string,
-    // what the last review of that plan says: approve, changes or ask, or "" while there's none. So it's
-    // approved if this is approve, and a newer plan isn't until it's reviewed
+    // how that plan stands: approve, if any review of it says so; else what the last one says, changes or
+    // ask; or "" while there's none. So a newer plan isn't approved until a review of it says so
     verdict: string,
     comments: u32,
     links: u32,

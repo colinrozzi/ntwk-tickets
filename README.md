@@ -126,11 +126,11 @@ ntwk-tickets review --as runner t-3f9a2c 81d0e4c2a7b3 changes "The chat has a ti
 ntwk-tickets review t-3f9a2c 81d0e4c2a7b3 approve
 ```
 
-- **A ticket is approved if the last review of its last plan says `approve`.** Nobody sets that: it's read off the
-  events, as `plan` (the last one's id) and `verdict` (`approve`, `changes`, `ask`, or null while it has no review)
-  in `--json`. So a later `changes` or `ask` takes an approval back, and a newer plan isn't approved until
-  it's reviewed. A review of an older plan is kept, and says nothing of the newer one, whenever it comes.
-- **Last** is by the order every node has (above): of two plans, or two reviews, whose authors hadn't seen each
+- **A ticket is approved if any review of its last plan says `approve`.** Nobody sets that: it's read off the
+  events, as `plan` (the last one's id) and `verdict` (`approve` if any review of it says so; else
+  what the last one says, `changes` or `ask`; or null while it has no review) in `--json`. A `changes` or `ask` doesn't take
+  an approval back, whether it comes before or after. Only a newer plan does: it isn't approved until a review of it says so. A review of an older plan is kept, and says nothing of the newer one, whenever it comes.
+- **Last** is by the order every node has (above): of two plans, or of a `changes` and an `ask`, whose authors hadn't seen each
   other's, depth and then id decide. Which one wins means nothing, but it's the same one everywhere.
 - **A target is a repo's name,** `ntwk-tickets`: letters, digits, `-`, `_` and `.`, and no `-` first, as `ntwk-agents
   work` takes a name. It's not a path, a branch or a PR: a plan is read on every machine, and where a repo is differs between them.

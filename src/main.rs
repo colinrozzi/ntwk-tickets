@@ -48,7 +48,8 @@ const USAGE: &str = "usage: ntwk-tickets keep                  a node that stays
                                             plan takes the place of the last, and is yet to be reviewed
          review [--as runner] <ticket> <plan> approve|changes|ask [text...]
                                             of the plan with that id, or its start, which `show` has.
-                                            Only approve needs no text
+                                            Only approve needs no text. One approve is
+                                            enough, and only a newer plan ends it
        each with [--as coordinator]: signed by the agent that coordinates the others for you, with
        a key of its own, made the first time (`me --as coordinator` prints it, to add it by). `me`
        as a member or assignee is you all the same
