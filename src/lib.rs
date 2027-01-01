@@ -22,6 +22,13 @@ pub fn default_peers_dir() -> PathBuf {
 }
 
 pub const STATUSES: [&str; 4] = ["open", "in-progress", "done", "closed"];
+/// What a review may say of a plan
+pub const VERDICTS: [&str; 3] = ["approve", "changes", "ask"];
+
+/// Whether a plan can have this as a target: a repo's name, one word, with no path or branch
+pub fn is_repo(x: &str) -> bool {
+    !x.is_empty() && !x.contains(|c: char| matches!(c, '/' | ',' | '@') || c.is_whitespace() || c.is_control())
+}
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Project {
@@ -61,6 +68,11 @@ pub struct Ticket {
     pub assignee: Option<String>,
     /// one of [`STATUSES`]
     pub status: String,
+    /// the last of its plans, by id
+    pub plan: Option<String>,
+    /// what the last review of that plan says, one of [`VERDICTS`]; none yet, if none. It's approved if
+    /// this is `approve`
+    pub verdict: Option<String>,
     pub comments: u32,
     pub links: u32,
 }
@@ -70,10 +82,15 @@ pub struct Ticket {
 pub struct Change {
     pub id: String,
     pub author: String,
-    /// status, assign, comment or link
+    /// status, assign, comment, link, plan or plan-review
     pub kind: String,
-    /// the status, the assignee's key, what was said, or what it links to
+    /// the status, the assignee's key, what was said (also in a plan or a review), or what it links to
     pub text: String,
+    /// a plan's: the repos it changes, by name
+    pub targets: Vec<String>,
+    /// a plan-review's: the plan, by id, and one of [`VERDICTS`]
+    pub plan: Option<String>,
+    pub verdict: Option<String>,
     pub parents: Vec<String>,
     pub depth: u32,
 }
@@ -92,7 +109,7 @@ pub struct Peer {
 pub enum Signs {
     /// you, with `ntwk-me`
     Me,
-    /// comments, links, statuses and new tickets by this machine's runner, for one of its agents, with
+    /// comments, links, statuses, plans, reviews and new tickets by this machine's runner, for one of its agents, with
     /// `ntwk-runner`, which has to be there; anything else by you
     Runner,
     /// everything by the agent that coordinates the others for you, with `ntwk-coordinator`, made if
@@ -323,6 +340,8 @@ impl App {
                     owner: Some(string(field(t, "owner"))).filter(|o| !o.is_empty()),
                     assignee: Some(string(field(t, "assignee"))).filter(|a| !a.is_empty()),
                     status: string(field(t, "status")),
+                    plan: Some(string(field(t, "plan"))).filter(|p| !p.is_empty()),
+                    verdict: Some(string(field(t, "verdict"))).filter(|v| !v.is_empty()),
                     comments: u32_of(field(t, "comments")),
                     links: u32_of(field(t, "links")),
                 }
@@ -342,6 +361,9 @@ impl App {
                 author: string(field(c, "author")),
                 kind: string(field(c, "kind")),
                 text: string(field(c, "text")),
+                targets: strings(field(c, "targets")),
+                plan: Some(string(field(c, "plan"))).filter(|p| !p.is_empty()),
+                verdict: Some(string(field(c, "verdict"))).filter(|v| !v.is_empty()),
                 parents: strings(field(c, "parents")),
                 depth: u32_of(field(c, "depth")),
             })
@@ -409,6 +431,17 @@ impl App {
 
     pub async fn link(&self, ticket: &str, to: &str) -> Result<String, String> {
         self.call("link", vec![s(ticket), s(to), Value::Bool(self.as_runner)]).await.map(text)
+    }
+
+    /// Say how to do a ticket, in these repos ([`is_repo`])
+    pub async fn plan(&self, ticket: &str, targets: &[String], said: &str) -> Result<String, String> {
+        self.call("plan", vec![s(ticket), list(targets), s(said), Value::Bool(self.as_runner)]).await.map(text)
+    }
+
+    /// Say what you make of a ticket's plan (its whole id): one of [`VERDICTS`], and why, which only an
+    /// approval may leave out
+    pub async fn review(&self, ticket: &str, plan: &str, verdict: &str, said: &str) -> Result<String, String> {
+        self.call("review", vec![s(ticket), s(plan), s(verdict), s(said), Value::Bool(self.as_runner)]).await.map(text)
     }
 
     /// Join a project I was added to, through the key of a member

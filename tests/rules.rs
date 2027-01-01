@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-use accepts::{accepts, nearest, stored, Accepts};
+use accepts::{accepts, accepts_by, nearest, stored, Accepts};
 
 use ed25519_dalek::{Signer, SigningKey};
 use ntwk_event::{encode, hex_of_id, id_of, to_sign};
@@ -138,6 +138,19 @@ fn assign(t: &str, to: &Who) -> String {
 
 fn comment(t: &str, said: &str) -> String {
     format!("kind comment\nticket {t}\n\n{said}")
+}
+
+fn plan(t: &str, targets: &[&str], said: &str) -> String {
+    format!("kind plan\nticket {t}\n{}\n{said}", targets.iter().map(|r| format!("target {r}\n")).collect::<String>())
+}
+
+fn review(t: &str, plan: &str, verdict: &str, said: &str) -> String {
+    format!("kind plan-review\nticket {t}\nplan {plan}\nverdict {verdict}\n\n{said}")
+}
+
+/// How a ticket's plan stands: the last one, and its verdict
+fn stands(t: &Ticket) -> (Option<&str>, Option<&str>) {
+    (t.plan.as_deref(), t.verdict.as_deref())
 }
 
 fn texts(c: &[Change]) -> Vec<&str> {
@@ -485,4 +498,168 @@ async fn without_its_nodes_key_an_app_works_and_writes_no_output() {
     }
     assert_eq!(accepts(again.path(), &p).graph.len(), 2);
     assert_eq!(accepts(again.path(), &format!("sha256:{mine}")).graph.len(), 1);
+}
+
+/// Any member plans and reviews: a plan has targets and a text; a review a verdict there is, and a plan of that
+/// ticket which its author had seen
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plan_or_a_review_that_is_not_one_does_not_count() {
+    let (me, member, outsider) = (Who::new(1), Who::new(2), Who::new(3));
+    let mut s = Store::default();
+    let p = s.write(&me, "", &[], &project(&[&member]));
+    let t = s.write(&me, &p, &[&p], &ticket("a"));
+    let other = s.write(&me, &p, &[&t], &ticket("b"));
+    let said = s.write(&me, &p, &[&other], &comment(&t, "on it"));
+    let theirs = s.write(&me, &p, &[&said], &plan(&other, &["ntwk"], "another's"));
+    let good = s.write(&member, &p, &[&theirs], &plan(&t, &["ntwk-tickets", "ntwk.rs"], "do it\n\ntarget x"));
+
+    let mut last = good.clone();
+    let mut then = |who: &Who, body: String| last = s.write(who, &p, &[&last], &body);
+    // no member; no target, or one that isn't a repo's name; no text; no ticket
+    then(&outsider, plan(&t, &["ntwk"], "mine"));
+    then(&me, plan(&t, &[], "where?"));
+    for target in ["~/work/ntwk", "ntwk@main", "ntwk,chat", "ntwk chat", "ntwk\tchat", ""] {
+        then(&me, plan(&t, &[target], "a bad target"));
+        then(&me, plan(&t, &["ntwk", target], "a bad target after a good one"));
+    }
+    then(&me, plan(&t, &["ntwk"], " \n"));
+    then(&me, plan(&p, &["ntwk"], "of the project"));
+    // no member; a verdict there isn't, or none; a plan of another ticket, a comment, or nothing
+    then(&outsider, review(&t, &good, "approve", ""));
+    for verdict in ["approved", "Approve", "approve it", "done", ""] {
+        then(&me, review(&t, &good, verdict, "fine"));
+    }
+    then(&me, format!("kind plan-review\nticket {t}\nplan {good}\n\nno verdict"));
+    then(&me, format!("kind plan-review\nticket {t}\nverdict approve\n\nno plan"));
+    then(&me, review(&t, &theirs, "approve", ""));
+    then(&me, review(&other, &good, "approve", ""));
+    then(&me, review(&t, &said, "approve", ""));
+    then(&me, review(&t, &t, "approve", ""));
+    // a plan its author hadn't seen
+    s.write(&me, &p, &[&theirs], &review(&t, &good, "approve", "sight unseen"));
+    // and one that is: what it says may be nothing
+    let last = s.write(&me, &p, &[&last], &review(&t, &good, "ask", ""));
+    s.write(&member, &p, &[&last], &comment(&t, "which?"));
+
+    let (_, tickets) = s.read().await;
+    let (a, changes) = &tickets[0];
+    assert_eq!(texts(changes), ["on it", "do it\n\ntarget x", "", "which?"]);
+    assert_eq!(changes.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["comment", "plan", "plan-review", "comment"]);
+    assert_eq!((changes[1].targets.join(" "), &changes[1].plan, &changes[1].verdict), ("ntwk-tickets ntwk.rs".into(), &None, &None));
+    assert_eq!((changes[2].targets.len(), changes[2].plan.as_deref(), changes[2].verdict.as_deref()), (0, hex_of_id(&good), Some("ask")));
+    assert_eq!((stands(a), a.status.as_str(), a.comments), ((hex_of_id(&good), Some("ask")), "open", 2), "and it's no status");
+    assert_eq!(stands(&tickets[1].0), (hex_of_id(&theirs), None));
+}
+
+/// How a plan stands is what the last review of the last plan says, in the order every node has
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ticket_is_approved_by_the_last_review_of_its_last_plan() {
+    let (me, a, b) = (Who::new(1), Who::new(2), Who::new(3));
+    let mut s = Store::default();
+    let p = s.write(&me, "", &[], &project(&[&a, &b]));
+    let mut want = BTreeMap::new();
+    let say = |plan: &str, verdict: Option<&'static str>| (hex_of_id(plan).map(String::from), verdict);
+    let start = |s: &mut Store, title: &str| {
+        let t = s.write(&me, &p, &[&p], &ticket(title));
+        let one = s.write(&a, &p, &[&t], &plan(&t, &["ntwk"], "one"));
+        (t, one)
+    };
+
+    let t = s.write(&me, &p, &[&p], &ticket("unplanned"));
+    s.write(&me, &p, &[&t], &comment(&t, "plan: approve"));
+    want.insert("unplanned".to_string(), (None, None));
+
+    // each review takes the last one's place
+    let (t, one) = start(&mut s, "approved at last");
+    let x = s.write(&b, &p, &[&one], &review(&t, &one, "changes", "no"));
+    let x = s.write(&b, &p, &[&x], &review(&t, &one, "ask", "why?"));
+    s.write(&b, &p, &[&x], &review(&t, &one, "approve", ""));
+    want.insert("approved at last".into(), say(&one, Some("approve")));
+
+    let (t, one) = start(&mut s, "approval taken back");
+    let x = s.write(&b, &p, &[&one], &review(&t, &one, "approve", ""));
+    s.write(&b, &p, &[&x], &review(&t, &one, "changes", "wait"));
+    want.insert("approval taken back".into(), say(&one, Some("changes")));
+
+    // a newer plan is yet to be reviewed, also if one of the older comes after it
+    let (t, one) = start(&mut s, "planned again");
+    let x = s.write(&b, &p, &[&one], &review(&t, &one, "approve", ""));
+    let two = s.write(&a, &p, &[&x], &plan(&t, &["ntwk"], "two"));
+    s.write(&b, &p, &[&two], &review(&t, &one, "approve", "the old one"));
+    want.insert("planned again".into(), say(&two, None));
+
+    for n in 0..4 {
+        // and if its author hadn't seen the newer one, wherever that is in the order
+        let title = format!("beside a newer plan {n}");
+        let (t, one) = start(&mut s, &title);
+        let x = s.write(&b, &p, &[&one], &comment(&t, "hm"));
+        s.write(&b, &p, &[&x], &review(&t, &one, "approve", &n.to_string()));
+        let two = s.write(&a, &p, &[if n % 2 == 0 { &one } else { &x }], &plan(&t, &["ntwk"], "two"));
+        want.insert(title, say(&two, None));
+
+        // two that hadn't seen each other: the one with the later id, on every node
+        let title = format!("two reviews at once {n}");
+        let (t, one) = start(&mut s, &title);
+        let yes = s.write(&a, &p, &[&one], &review(&t, &one, "approve", &n.to_string()));
+        let no = s.write(&b, &p, &[&one], &review(&t, &one, "changes", "no"));
+        want.insert(title, say(&one, Some(if yes > no { "approve" } else { "changes" })));
+
+        // two plans, of which one is approved: it's the ticket's only if it's the later
+        let title = format!("two plans at once {n}");
+        let t = s.write(&me, &p, &[&p], &ticket(&title));
+        let one = s.write(&a, &p, &[&t], &plan(&t, &["ntwk"], "one"));
+        let two = s.write(&b, &p, &[&t], &plan(&t, &["ntwk"], "two"));
+        s.write(&me, &p, &[&one, &two], &review(&t, &one, "approve", ""));
+        want.insert(title, if one > two { say(&one, Some("approve")) } else { say(&two, None) });
+    }
+
+    let (_, tickets) = s.read().await;
+    let got: BTreeMap<String, _> = tickets.into_iter().map(|(t, _)| (t.title, (t.plan, t.verdict.as_deref().map(|v| *ntwk_tickets::VERDICTS.iter().find(|x| **x == v).unwrap())))).collect();
+    assert_eq!(got, want);
+}
+
+/// A store an older node wrote, with what its rules accepted: plans that were kept there count now, what counted
+/// still does, and the old output stays as it was beside the new one
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_store_of_the_rules_before_plans_gets_an_output_by_these() {
+    // the key that's in the home's keys, below
+    let (me, node) = (Who::new(1), Who::new(7));
+    let mut s = Store::default();
+    let p = s.write(&me, "", &[], &project(&[]));
+    let old = s.write(&node, "", &[], &format!("kind accepting\ninput {p}\nrules tickets 1\n"));
+    let accept = |s: &mut Store, event: &str, follows: &str| s.write(&node, &old, &[follows, event], &format!("kind accept\nevent {event}\n"));
+    let first = accept(&mut s, &p, &old);
+    let t = s.write(&me, &p, &[&p], &ticket("t"));
+    let second = accept(&mut s, &t, &first);
+    // it kept these, and they didn't count
+    let one = s.write(&me, &p, &[&t], &plan(&t, &["ntwk"], "one"));
+    let ok = s.write(&me, &p, &[&one], &review(&t, &one, "approve", ""));
+    let after = s.write(&me, &p, &[&ok], &status(&t, "done"));
+    accept(&mut s, &after, &second);
+
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("node")).unwrap();
+    std::fs::create_dir_all(home.path().join("keys")).unwrap();
+    std::fs::write(home.path().join("node/key"), "ntwk-node-old\n").unwrap();
+    std::fs::write(home.path().join("keys/ntwk-node-old.key"), "07".repeat(32)).unwrap();
+    let app = s.run(home.path(), &(0..s.0.len()).collect::<Vec<_>>()).await;
+    // what was there; the vouch; and the new output: its genesis, and an accept for each
+    let whole = s.0.len() + 1 + 1 + 5;
+    for _ in 0..100 {
+        if stored(home.path()).len() >= whole {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(stored(home.path()).len(), whole, "and nothing more");
+
+    let (now, before) = (accepts(home.path(), &p), accepts_by(home.path(), &p, "tickets 1"));
+    let set = |of: &[&String]| of.iter().map(|x| x.to_string()).collect::<BTreeSet<String>>();
+    assert_eq!(before.graph, BTreeMap::from([(p.clone(), set(&[])), (t.clone(), set(&[&p])), (after.clone(), set(&[&t]))]));
+    assert_eq!(now.graph, BTreeMap::from([(p.clone(), set(&[])), (t.clone(), set(&[&p])), (one.clone(), set(&[&t])), (ok.clone(), set(&[&one])), (after.clone(), set(&[&ok]))]));
+    assert_eq!(now.producer, before.producer);
+    let tickets = app.tickets().await.unwrap();
+    assert_eq!((tickets.len(), stands(&tickets[0]), tickets[0].status.as_str()), (1, (hex_of_id(&one), Some("approve")), "done"));
+    assert_eq!(app.projects().await.unwrap().len(), 1);
 }

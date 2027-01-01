@@ -26,8 +26,8 @@ that didn't, or the other way round.
 
 ## Who runs a ticket: its reporter, its assignee, the project's creator, and managers
 
-They set its status and assignee. Only the creator names managers. Any member comments, links and opens
-tickets.
+They set its status and assignee. Only the creator names managers. Any member comments, links, plans, reviews plans and
+opens tickets.
 
 **Why:** a person and the agent that coordinates for them sign with keys of their own, so with only a ticket's
 reporter and assignee running it, neither could run what the other opened. Letting only the creator would fix
@@ -53,6 +53,32 @@ ticket it wasn't given, nor say whose a ticket is.
 *Colin, 2027-01-01 (ticket t-7cd244e5249e). That it's `status --as runner`, for any status, and that `assign` stays a
 person's: decided in building, there. The command refused it before, though what it writes would have counted.*
 
+## What others act on is an event the rules check, not words in a comment
+
+Colin, 2027-01-01: "I think part of the hard thing here is that we are building on a shaky foundation. Like we
+don't really want to build our actor lifetimes off free text in comments. what do we think about expanding the
+tickets state machine to incorporate a plan and plan reviews".
+
+**So:** a plan is an event, with its text and its targets, and a review is one that names its plan and has a verdict
+the rules know. Anything else is refused. What's only for people to read stays a comment.
+
+*Colin, 2027-01-01 (ticket t-a4da54ad7e12).*
+
+## Approval is read off a ticket, not set
+
+A ticket is approved if the last review of its last plan approves it. No status says so, and no one writes it.
+
+**Why:** the plans and reviews say it already. A status beside them could say something else, and someone would have to take it
+back when there's a newer plan. This way a newer plan isn't approved, by itself.
+
+**So:** the rules work it out, and give `plan` and `verdict`, so no reader folds the events itself. Statuses stay `open`,
+`in-progress`, `done` and `closed`. Any member may plan and review, as they may comment: a runner signs for all its
+agents, so the rules couldn't refuse a review of one's own plan. It's a record, not a lock.
+
+*That it's read, that a newer plan resets it, and no new status: ticket t-a4da54ad7e12, as agreed with Colin, 2027-01-01.
+That the last review decides, so that an approval can be taken back, and that a target is a repo's name, as a path is one
+machine's: decided in building, there, by its plan and that plan's review.*
+
 ## Every node writes what the rules accept
 
 The rules are a state machine from a project's ntwk to an accepting one, whose events mirror the graph of the
@@ -64,7 +90,9 @@ are pure, so no node knows better than another, and picking one to write for all
 
 **So:** it isn't synced, as whoever has a project works it out. It holds nothing of its own time, so it's worked
 out again at each start, and only what's missing is written: a store from before this needs no migration.
-**A change to what counts needs a new version in `RULES`** (rules/src/lib.rs), which makes it a new output.
+**A change to what counts needs a new version in `RULES`** (rules/src/lib.rs), which makes it a new output. The name it had goes
+on the list beside it, `FORMER`: else a node takes its own old output for someone's events, and reads all of it at
+each start.
 
 *That the rules accept: decided 2026-12-26 and 2026-12-27 (ticket t-e2fef8f8197b). That every node writes it, and
 none syncs it: decided in building, ticket t-adc6a01ef41f.*

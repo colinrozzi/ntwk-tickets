@@ -9,13 +9,13 @@ use std::collections::BTreeSet;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ntwk_tickets::names::{find_key, find_project, find_ticket};
-use ntwk_tickets::{App, Change, Options, Project, Signs, Ticket, STATUSES, UNLISTED};
+use ntwk_tickets::names::{find_key, find_plan, find_project, find_ticket};
+use ntwk_tickets::{is_repo, App, Change, Options, Project, Signs, Ticket, STATUSES, UNLISTED, VERDICTS};
 
 use crate::merged::{ask_all, finished, prs, since_finished, Pr};
 use crate::{home, USAGE};
 
-pub const COMMANDS: [&str; 11] = ["me", "projects", "project", "new", "ls", "show", "status", "assign", "comment", "link", "merged"];
+pub const COMMANDS: [&str; 13] = ["me", "projects", "project", "new", "ls", "show", "status", "assign", "comment", "link", "plan", "review", "merged"];
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -35,6 +35,8 @@ struct Args {
     status: Option<String>,
     assignee: Option<String>,
     parent: Option<String>,
+    /// plan: the repos it changes
+    targets: Vec<String>,
     signs: Signs,
     /// project add: to every project
     all: bool,
@@ -42,16 +44,17 @@ struct Args {
     words: Vec<String>,
 }
 
-/// Options come before a ticket's body or a comment, which is taken as it is. `--` ends them, for
+/// Options come before a ticket's body, a comment, or what a plan or a review says, which is taken as it is. `--` ends them, for
 /// one that starts with an option
 fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
     // how many words come before the text
     let before = match command {
         "new" => 2,
-        "comment" => 1,
+        "comment" | "plan" => 1,
+        "review" => 3,
         _ => usize::MAX,
     };
-    let mut a = Args { json: false, timeout: DEFAULT_TIMEOUT, project: None, status: None, assignee: None, parent: None, signs: Signs::Me, all: false, words: Vec::new() };
+    let mut a = Args { json: false, timeout: DEFAULT_TIMEOUT, project: None, status: None, assignee: None, parent: None, targets: Vec::new(), signs: Signs::Me, all: false, words: Vec::new() };
     let mut it = args.iter();
     let mut options = true;
     while let Some(&arg) = it.next() {
@@ -68,12 +71,13 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             "--status" if command == "ls" => a.status = Some(value()?),
             "--assignee" if command == "ls" => a.assignee = Some(value()?),
             "--parent" if matches!(command, "ls" | "new") => a.parent = Some(value()?),
+            "--target" if command == "plan" => a.targets.push(value()?),
             "--all" if command == "project" => a.all = true,
             "--as" => match value()?.as_str() {
                 "coordinator" => a.signs = Signs::Coordinator,
                 // what an agent says, links and opens, and how the ticket it was given stands. Whose it is stays a person's to set
-                "runner" if matches!(command, "comment" | "link" | "new" | "status") => a.signs = Signs::Runner,
-                "runner" => return Err(format!("{command} has no --as runner: only comment, link, new and status do")),
+                "runner" if matches!(command, "comment" | "link" | "new" | "status" | "plan" | "review") => a.signs = Signs::Runner,
+                "runner" => return Err(format!("{command} has no --as runner: only comment, link, new, status, plan and review do")),
                 who => return Err(format!("--as is coordinator or runner, not {who}")),
             },
             "--timeout" => {
@@ -89,7 +93,7 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
         ("project", ["add", _]) => a.all,
         ("project", _) if a.all => false,
         ("project", ["new", _, ..] | ["add" | "remove" | "manager" | "join", _, _]) => true,
-        ("new" | "comment", [_, _, ..]) => true,
+        ("new" | "comment" | "plan", [_, _, ..]) | ("review", [_, _, _, ..]) => true,
         _ => false,
     };
     if !right {
@@ -98,6 +102,22 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
     let status = if command == "status" { Some(words[1]) } else { a.status.as_deref() };
     if let Some(s) = status.filter(|s| !STATUSES.contains(s)) {
         return Err(format!("{s} isn't a status: one of {}", STATUSES.join(", ")));
+    }
+    if command == "plan" {
+        if a.targets.is_empty() {
+            return Err("a plan wants a --target for each repo it changes".to_string());
+        }
+        if let Some(t) = a.targets.iter().find(|t| !is_repo(t)) {
+            return Err(format!("{t} isn't a target: that's a repo's name, as ntwk-tickets, with no path or branch"));
+        }
+    }
+    if command == "review" {
+        if !VERDICTS.contains(&words[2]) {
+            return Err(format!("{} isn't a verdict: one of {}", words[2], VERDICTS.join(", ")));
+        }
+        if words[2] != "approve" && words[3..].join(" ").trim().is_empty() {
+            return Err(format!("a review that says {} says what", words[2]));
+        }
     }
     Ok(a)
 }
@@ -260,6 +280,12 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
                     if t.assignee.as_ref() == Some(to) { None } else { Some(app.assign(&t.id, to).await?) }
                 }
                 "comment" => Some(app.comment(&t.id, &said).await?),
+                "plan" => Some(app.plan(&t.id, &args.targets, &said).await?),
+                "review" => {
+                    let changes = app.changes(&t.id).await?;
+                    let plan = find_plan(&changes, rest[0]).map_err(|e| format!("{e}: a review names a plan of {}", t.name))?;
+                    Some(app.review(&t.id, &plan.id, rest[1], &rest[2..].join(" ")).await?)
+                }
                 _ => Some(app.link(&t.id, &said).await?),
             };
             (event.map(|e| (t.project_id.clone(), e)).into_iter().collect(), Answer::Ticket(t.id.clone()))
@@ -416,6 +442,16 @@ fn line(x: &str) -> String {
     plain(x).replace(['\n', '\t'], " ")
 }
 
+/// A plan's id, short: a review names it by this
+fn plan_name(id: &str) -> &str {
+    &id[..id.len().min(12)]
+}
+
+/// Others' words, set in under who said them
+fn inset(x: &str) -> String {
+    format!("  {}", plain(x).replace('\n', "\n  "))
+}
+
 /// A key, short
 fn who(key: &str) -> &str {
     &key[..key.len().min(8)]
@@ -501,6 +537,10 @@ async fn show(app: &App, name: &str, json: bool) -> Result<(), String> {
         if let Some(p) = &parent {
             println!("part of {}  {}", p.name, line(&p.title));
         }
+        if let Some(p) = &t.plan {
+            let targets = whole.changes.iter().find(|c| c.id == *p).map_or(String::new(), |c| line(&c.targets.join(", ")));
+            println!("plan {} for {targets}: {}", plan_name(p), t.verdict.as_deref().unwrap_or("not reviewed yet"));
+        }
         if !t.body.is_empty() {
             println!("\n{}", plain(&t.body));
         }
@@ -517,7 +557,14 @@ async fn show(app: &App, name: &str, json: bool) -> Result<(), String> {
                 "status" => println!("\n{by} made it {}", c.text),
                 "assign" => println!("\n{by} gave it to {}", who(&c.text)),
                 "link" => println!("\n{by} linked {}", line(&c.text)),
-                _ => println!("\n{by} said:\n  {}", plain(&c.text).replace('\n', "\n  ")),
+                "plan" => println!("\n{by} planned it, for {}, as {}:\n{}", line(&c.targets.join(", ")), plan_name(&c.id), inset(&c.text)),
+                "plan-review" => {
+                    println!("\n{by} reviewed the plan {}: {}", plan_name(c.plan.as_deref().unwrap_or("")), c.verdict.as_deref().unwrap_or(""));
+                    if !c.text.trim().is_empty() {
+                        println!("{}", inset(&c.text));
+                    }
+                }
+                _ => println!("\n{by} said:\n{}", inset(&c.text)),
             }
         }
     })
@@ -544,6 +591,11 @@ mod tests {
         assert_eq!((a.signs, words(&a)), (Signs::Runner, vec!["t-123456", "it's", "--as", "it was"]));
         let a = parse("new", &["--as", "runner", "p", "title", "it", "--as", "was"]).unwrap();
         assert_eq!((a.signs, words(&a)), (Signs::Runner, vec!["p", "title", "it", "--as", "was"]));
+        let a = parse("plan", &["--as", "runner", "--target", "a", "--target", "b.c", "t-123456", "use", "--target", "c"]).unwrap();
+        assert_eq!((a.signs, a.targets.as_slice(), words(&a)), (Signs::Runner, &["a".to_string(), "b.c".to_string()][..], vec!["t-123456", "use", "--target", "c"]));
+        let a = parse("review", &["t-123456", "abcdef", "changes", "--as", "runner", "the", "--json", "one"]).unwrap();
+        assert_eq!((a.signs, a.json, words(&a)), (Signs::Runner, false, vec!["t-123456", "abcdef", "changes", "the", "--json", "one"]));
+        assert!(parse("review", &["t-123456", "abcdef", "approve"]).is_ok());
         let a = parse("merged", &["--project", "p", "t-123456", "t-654321"]).unwrap();
         assert_eq!((a.project.as_deref(), words(&a)), (Some("p"), vec!["t-123456", "t-654321"]));
         for (command, args) in [("me", vec![]), ("ls", vec![]), ("merged", vec![]), ("new", vec!["p", "title"]), ("status", vec!["t-123456", "done"]), ("project", vec!["add", "p", "k"])] {
@@ -579,6 +631,18 @@ mod tests {
             ("project", vec!["remove", "--all", "k"]),
             ("comment", vec!["--as", "me", "t-123456", "hi"]),
             ("show", vec!["--parent", "t-123456", "t-654321"]),
+            ("plan", vec!["t-123456", "do it"]),
+            ("plan", vec!["--target", "a", "t-123456"]),
+            ("plan", vec!["--target", "~/work/a", "t-123456", "do it"]),
+            ("plan", vec!["--target", "a@main", "t-123456", "do it"]),
+            ("plan", vec!["--target", "a,b", "t-123456", "do it"]),
+            ("plan", vec!["--target", "a b", "t-123456", "do it"]),
+            ("plan", vec!["--target", "", "t-123456", "do it"]),
+            ("comment", vec!["--target", "a", "t-123456", "hi"]),
+            ("review", vec!["t-123456", "approve"]),
+            ("review", vec!["t-123456", "abcdef", "fine"]),
+            ("review", vec!["t-123456", "abcdef", "changes"]),
+            ("review", vec!["t-123456", "abcdef", "ask", " "]),
         ] {
             assert!(parse(command, &args).is_err(), "{command} {args:?}");
         }

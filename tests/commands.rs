@@ -584,3 +584,58 @@ async fn a_key_is_added_to_every_project_at_once() {
     me.ok(&["project", "add", "--all", &key]).await;
     assert_eq!(events(&me.home().join("keep/node")), before + 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ticket_is_planned_and_its_plan_reviewed() {
+    let w = World::new();
+    let me = w.me();
+    let _k = me.keep().await;
+    me.ok(&["project", "new", "ntwk"]).await;
+    let runner = me.runner_in("ntwk").await;
+    let (t, other) = tokio::join!(me.json(&["new", "ntwk", "Fix it"]), me.json(&["new", "ntwk", "another"]));
+    let (name, other) = (text(&t["name"]), text(&other["name"]));
+    assert_eq!((&t["plan"], &t["verdict"]), (&Value::Null, &Value::Null));
+
+    let t = me.json(&["plan", "--as", "runner", "--target", "ntwk-tickets", "--target", "ntwk-agents", name, "first", "--this"]).await;
+    let one = text(&t["plan"]).to_string();
+    assert_eq!((one.len(), &t["verdict"], text(&t["status"])), (64, &Value::Null, "open"));
+    assert!(me.ok(&["show", name]).await.contains(&format!("plan {} for ntwk-tickets, ntwk-agents: not reviewed yet", &one[..12])));
+
+    // asked wrongly, or of a plan that isn't there: nothing is written
+    let before = events(&me.home().join("keep/node"));
+    let (a, b, c, d, e) = tokio::join!(
+        me.cmd(&["review", name, &one, "fine"]),
+        me.cmd(&["review", name, &one, "changes"]),
+        me.cmd(&["plan", "--target", "~/work/ntwk", name, "x"]),
+        me.cmd(&["review", other, &one, "approve"]),
+        me.cmd(&["review", name, "000000", "approve"])
+    );
+    assert_eq!([&a, &b, &c, &d, &e].map(|o| o.status.code()), [Some(2), Some(2), Some(2), Some(1), Some(1)]);
+    assert!(err(&a).contains("approve, changes, ask") && err(&c).contains("a repo's name"), "{a:?} {c:?}");
+    assert!(err(&d).contains("no plan") && err(&e).contains("no plan 000000"), "{d:?} {e:?}");
+    assert_eq!(events(&me.home().join("keep/node")), before);
+
+    let t = me.json(&["review", "--as", "runner", name, &one[..12], "changes", "name", "--the tests"]).await;
+    assert_eq!((text(&t["plan"]), text(&t["verdict"])), (one.as_str(), "changes"));
+    let t = me.json(&["review", name, &one, "approve"]).await;
+    assert_eq!(text(&t["verdict"]), "approve");
+    let shown = me.ok(&["show", name]).await;
+    let at = |x: String| shown.find(&x).unwrap_or_else(|| panic!("no {x:?} in {shown}"));
+    let (id, mine) = (&one[..12], text(&t["reporter"]));
+    let order = [
+        format!("plan {id} for ntwk-tickets, ntwk-agents: approve"),
+        format!("{} planned it, for ntwk-tickets, ntwk-agents, as {id}:\n  first --this", &runner[..8]),
+        format!("{} reviewed the plan {id}: changes\n  name --the tests", &runner[..8]),
+        format!("{} reviewed the plan {id}: approve", &mine[..8]),
+    ]
+    .map(at);
+    assert!(order.is_sorted(), "{shown}");
+
+    // a newer one is yet to be reviewed
+    let t = me.json(&["plan", "--target", "ntwk-tickets", name, "second"]).await;
+    assert!(text(&t["plan"]) != one && t["verdict"] == Value::Null, "{t}");
+    let whole = me.json(&["show", name]).await;
+    let changes: Vec<_> = whole["changes"].as_array().unwrap().iter().map(|c| (text(&c["kind"]), c["targets"].as_array().unwrap().len(), c["plan"].as_str(), c["verdict"].as_str())).collect();
+    let one = Some(one.as_str());
+    assert_eq!(changes, [("plan", 2, None, None), ("plan-review", 0, one, Some("changes")), ("plan-review", 0, one, Some("approve")), ("plan", 1, None, None)]);
+}

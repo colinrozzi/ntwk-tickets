@@ -70,8 +70,12 @@ const RUNNER_KEY: &str = "ntwk-runner";
 const COORDINATOR_KEY: &str = "ntwk-coordinator";
 /// These rules, as their output names them. **What counts changed? Then so must this number:** the output of
 /// the old rules stays what it was, and the new ones write another
-const RULES: &str = "tickets 1";
+const RULES: &str = "tickets 2";
+/// The names they had before. A node that ran those still holds their outputs, which are no one's tickets
+const FORMER: [&str; 1] = ["tickets 1"];
 const STATUSES: [&str; 4] = ["open", "in-progress", "done", "closed"];
+/// What a review may say of a plan. An approval is the one that says to go on with it
+const VERDICTS: [&str; 3] = ["approve", "changes", "ask"];
 /// The longest name, title or ref, in bytes
 const MAX_NAME: usize = 64;
 const MAX_LINE: usize = 1024;
@@ -91,6 +95,8 @@ struct Ev {
     fields: BTreeMap<String, String>,
     /// a project's genesis: the members it names
     members: Vec<String>,
+    /// a plan: the repos it changes, by name
+    targets: Vec<String>,
     /// what follows its head
     rest: String,
     parents: Vec<String>,
@@ -131,6 +137,11 @@ struct Ticket {
     status: String,
     /// None: no one yet
     assignee: Option<String>,
+    /// its plans
+    plans: BTreeSet<String>,
+    /// the last of them, and what the last review of that one says
+    plan: Option<String>,
+    verdict: Option<String>,
     /// what happened to it, in order, by id
     changes: Vec<String>,
 }
@@ -155,13 +166,20 @@ impl Sight {
                 self.managers.insert(e.key("key").to_string());
             }
             "ticket" => {
-                self.tickets.insert(e.id.clone(), Ticket { reporter: e.author.clone(), status: "open".to_string(), assignee: None, changes: Vec::new() });
+                self.tickets.insert(e.id.clone(), Ticket { reporter: e.author.clone(), status: "open".to_string(), assignee: None, plans: BTreeSet::new(), plan: None, verdict: None, changes: Vec::new() });
             }
-            "status" | "assign" | "comment" | "link" => {
+            "status" | "assign" | "comment" | "link" | "plan" | "plan-review" => {
                 let Some(t) = self.tickets.get_mut(e.id("ticket")) else { return };
                 match e.kind.as_str() {
                     "status" => t.status = e.get("status").to_string(),
                     "assign" => t.assignee = Some(e.key("key").to_string()),
+                    "plan" => {
+                        t.plans.insert(e.id.clone());
+                        t.plan = Some(e.id.clone());
+                        t.verdict = None;
+                    }
+                    // one of an earlier plan says nothing of this one
+                    "plan-review" if t.plan.as_deref() == Some(e.id("plan")) => t.verdict = Some(e.get("verdict").to_string()),
                     _ => {}
                 }
                 t.changes.push(e.id.clone());
@@ -302,12 +320,14 @@ impl Project {
             "add" | "remove" => !e.key("key").is_empty(),
             "manager" => e.author == self.creator() && seen.members.contains(e.key("key")),
             "ticket" => !e.get("title").is_empty(),
-            "status" | "assign" | "comment" | "link" => {
+            "status" | "assign" | "comment" | "link" | "plan" | "plan-review" => {
                 let Some(t) = seen.tickets.get(e.id("ticket")) else { return false };
                 match e.kind.as_str() {
                     "status" => STATUSES.contains(&e.get("status")) && seen.runs(&e.author, t, self.creator()),
                     "assign" => seen.members.contains(e.key("key")) && seen.runs(&e.author, t, self.creator()),
                     "comment" => !e.rest.trim().is_empty(),
+                    "plan" => !e.targets.is_empty() && e.targets.iter().all(|t| is_repo(t)) && !e.rest.trim().is_empty(),
+                    "plan-review" => VERDICTS.contains(&e.get("verdict")) && t.plans.contains(e.id("plan")),
                     _ => !e.get("ref").is_empty(),
                 }
             }
@@ -335,8 +355,11 @@ struct State {
     projects: BTreeMap<String, Project>,
     /// this node has its key, to sign what counts with
     produces: bool,
-    /// each ntwk the node told of, and the one these rules write of it: what they'd accept, if it's a project
-    outputs: BTreeMap<String, String>,
+    /// each ntwk the node told of
+    told: BTreeSet<String>,
+    /// for each of those, the ones these rules write of it, and the ones they wrote by their former names: what
+    /// they accept, if it's a project
+    outputs: BTreeSet<String>,
     /// events of mine asked about, and whether a peer has shown it holds them
     asked: BTreeMap<String, bool>,
 }
@@ -461,16 +484,24 @@ fn a_key(x: &str) -> Result<(), String> {
     }
 }
 
+/// A repo's name: one word. Not a path, nor a branch of it: those are one machine's, and a plan is read on all
+fn is_repo(x: &str) -> bool {
+    !x.is_empty() && !x.contains(|c: char| matches!(c, '/' | ',' | '@') || c.is_whitespace() || c.is_control())
+}
+
 /// An event as ntwk-client read it, as these rules see it
 fn read(e: &Value) -> Ev {
     let body = as_bytes(field(e, "body"));
     let body = String::from_utf8_lossy(&body);
     let (head, rest) = body.split_once("\n\n").unwrap_or((&body, ""));
-    let (mut fields, mut members) = (BTreeMap::new(), Vec::new());
+    let (mut fields, mut members, mut targets) = (BTreeMap::new(), Vec::new(), Vec::new());
     for line in head.lines() {
         if let Some((k, v)) = line.split_once(' ') {
             if k == "member" {
                 members.push(v.to_string());
+            }
+            if k == "target" {
+                targets.push(v.to_string());
             }
             fields.entry(k.to_string()).or_insert_with(|| v.to_string());
         }
@@ -482,6 +513,7 @@ fn read(e: &Value) -> Ev {
         kind: fields.get("kind").cloned().unwrap_or_default(),
         fields,
         members,
+        targets,
         rest: rest.to_string(),
         parents: texts(field(e, "parents")).iter().map(|p| bare(ID, p).to_string()).collect(),
         follows: BTreeSet::new(),
@@ -522,6 +554,8 @@ fn ticket_value(p: &Project, id: &str, t: &Ticket) -> Value {
             ("owner", s(e.key("owner"))),
             ("assignee", s(t.assignee.as_deref().unwrap_or(""))),
             ("status", s(&t.status)),
+            ("plan", s(t.plan.as_deref().unwrap_or(""))),
+            ("verdict", s(t.verdict.as_deref().unwrap_or(""))),
             ("comments", count("comment")),
             ("links", count("link")),
         ],
@@ -542,6 +576,9 @@ fn change_value(e: &Ev) -> Value {
             ("author", s(&e.author)),
             ("kind", s(&e.kind)),
             ("text", s(said)),
+            ("targets", strings(if e.kind == "plan" { &e.targets } else { &[] })),
+            ("plan", s(if e.kind == "plan-review" { e.id("plan") } else { "" })),
+            ("verdict", s(if e.kind == "plan-review" { e.get("verdict") } else { "" })),
             ("parents", strings(&e.parents)),
             ("depth", Value::U32(e.depth.unwrap_or(0))),
         ],
@@ -641,7 +678,7 @@ fn setup(node: String, watcher: String) -> Value {
                 false
             }
         };
-        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), produces, outputs: BTreeMap::new(), asked: BTreeMap::new() });
+        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), produces, told: BTreeSet::new(), outputs: BTreeSet::new(), asked: BTreeMap::new() });
         // every event from the first, and the ones still to come
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
@@ -816,6 +853,45 @@ fn link(ticket: String, to: String, as_runner: bool) -> Value {
     string(one_line("a link", &to, MAX_LINE).and_then(|to| write_on(&ticket, signer(as_runner), false, "link", &format!("ref {}\n", to), |_| Ok(()))))
 }
 
+#[export(name = "ntwk:tickets/rules.plan")]
+fn plan(ticket: String, targets: Vec<String>, said: String, as_runner: bool) -> Value {
+    string((|| {
+        if said.trim().is_empty() {
+            return Err("a plan says what to do".to_string());
+        }
+        if targets.is_empty() {
+            return Err("a plan names the repos it changes".to_string());
+        }
+        let mut of = String::new();
+        for t in &targets {
+            if !is_repo(t) || t.len() > MAX_NAME {
+                return Err(format!("a target is a repo's name, with no path or branch, not {}", t));
+            }
+            of.push_str(&format!("target {}\n", t));
+        }
+        write_on(&ticket, signer(as_runner), false, "plan", &format!("{}\n{}", of, said), |_| Ok(()))
+    })())
+}
+
+#[export(name = "ntwk:tickets/rules.review")]
+fn review(ticket: String, plan: String, verdict: String, said: String, as_runner: bool) -> Value {
+    string((|| {
+        if !VERDICTS.contains(&verdict.as_str()) {
+            return Err(format!("a verdict is one of {}", VERDICTS.join(", ")));
+        }
+        if verdict != "approve" && said.trim().is_empty() {
+            return Err(format!("a review that says {} says what", verdict));
+        }
+        write_on(&ticket, signer(as_runner), false, "plan-review", &format!("plan {}{}\nverdict {}\n\n{}", ID, plan, verdict, said), |p| {
+            if p.now.tickets[&ticket].plans.contains(&plan) {
+                Ok(())
+            } else {
+                Err("no such plan on that ticket".to_string())
+            }
+        })
+    })())
+}
+
 #[export(name = "ntwk:tickets/rules.join")]
 fn join(project: String, via: String) -> Value {
     let r = (|| {
@@ -850,8 +926,9 @@ fn given(e: &Ev) -> Value {
     rec("given", vec![("id", s(&e.id)), ("ntwk", s(&e.ntwk)), ("parents", strings(&e.parents)), ("waits-for", all)])
 }
 
-/// Of the events the node told of, the ids of all but the accepts these rules wrote: there may be as many as
-/// events, and they needn't be read. The node tells of what an output is of first, as it was there first
+/// Of the events the node told of, the ids of all but the accepts these rules wrote, now or by a former name:
+/// there may be as many as events, and they needn't be read, or taken for a project's. The node tells of what an
+/// output is of first, as it was there first
 fn read_of(stored: &[Value]) -> Vec<String> {
     if !STATE.with(|st| st.produces) {
         return stored.iter().map(|e| text(field(e, "id"))).collect();
@@ -859,15 +936,17 @@ fn read_of(stored: &[Value]) -> Vec<String> {
     let mut ids = Vec::new();
     for e in stored {
         let ntwk = text(field(e, "sm"));
-        let (known, own) = STATE.with(|st| (st.outputs.contains_key(&ntwk), st.outputs.values().any(|o| *o == ntwk)));
+        let (known, own) = STATE.with(|st| (st.told.contains(&ntwk), st.outputs.contains(&ntwk)));
         if own {
             continue;
         }
         if !known {
-            match output(ntwk.clone(), RULES.to_string()) {
-                Ok(o) => {
-                    STATE.with_mut(|st| st.outputs.insert(ntwk, o));
-                }
+            // asking writes nothing
+            match [RULES].iter().chain(&FORMER).map(|r| output(ntwk.clone(), r.to_string())).collect::<Result<Vec<_>, _>>() {
+                Ok(of) => STATE.with_mut(|st| {
+                    st.told.insert(ntwk);
+                    st.outputs.extend(of);
+                }),
                 Err(e) => log(format!("tickets-rules: {}", e)),
             }
         }

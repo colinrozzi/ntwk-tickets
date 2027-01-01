@@ -23,11 +23,19 @@
 //   kind assign\nticket <id>\nkey <key>\n                    who does it: a member
 //   kind comment\nticket <id>\n\n<text>                      by any member
 //   kind link\nticket <id>\nref <ref>\n                      by any member
+//   kind plan\nticket <id>\ntarget <repo>\n...\n\n<text>    how to do it, by any member: one or more
+//                                                          targets, the repos it changes, each by its
+//                                                          name (one word with no / , or @: no machine's
+//                                                          path, nor a branch), and a text
+//   kind plan-review\nticket <id>\nplan <id>\nverdict <verdict>\n\n<text>
+//                                                          what a member makes of a plan of that
+//                                                          ticket: approve, changes or ask; with a
+//                                                          text or none
 //
 // A status or an assign is by the ticket's reporter, its assignee, the project's creator or a manager.
 //
 // What counts is judged by what its author had seen, the events it descends from, and nothing else: its
-// author was a member then, might write that then, and the ticket it names was there. So every node
+// author was a member then, might write that then, and the ticket it names, and the plan, was there. So every node
 // judges it alike, whenever it arrives, and once: nothing that comes later changes it. What a member
 // said stays when they go, and what they write having seen that they're out doesn't count.
 // Being removed ends being a manager too; whoever adds them again doesn't make them one.
@@ -36,7 +44,9 @@
 // parents, or, for one that doesn't count, that one's nearest ancestors that do. The order is this
 // graph's, by depth (the genesis 0, any other one more than the deepest it follows), then id. The last
 // status in that order is a ticket's status, the last assign its assignee, and the last add or remove of a
-// key says whether it's a member. A new event's parents are this graph's heads (what nothing accepted
+// key says whether it's a member. The last plan is a ticket's plan, and the last review of that one is how it
+// stands: a review of another plan says nothing of it, wherever it is in the order. A new event's
+// parents are this graph's heads (what nothing accepted
 // follows), so it descends from all its author has seen that counts.
 //
 // What's accepted is written, too, as a ntwk of this node's own (ntwk's accepting/README.md): an event for
@@ -99,6 +109,11 @@ record ticket {
     assignee: string,
     // open, in-progress, done or closed
     status: string,
+    // the last of its plans, by id, or "" for none
+    plan: string,
+    // what the last review of that plan says: approve, changes or ask, or "" while there's none. So it's
+    // approved if this is approve, and a newer plan isn't until it's reviewed
+    verdict: string,
     comments: u32,
     links: u32,
 }
@@ -107,10 +122,15 @@ record ticket {
 record change {
     id: string,
     author: string,
-    // status, assign, comment or link
+    // status, assign, comment, link, plan or plan-review
     kind: string,
-    // the status, the assignee's key, what was said, or what it links to
+    // the status, the assignee's key, what was said (also in a plan or a review), or what it links to
     text: string,
+    // a plan's: the repos it changes, by name
+    targets: list<string>,
+    // a plan-review's: the plan, by id, and approve, changes or ask. "" for any other
+    plan: string,
+    verdict: string,
     parents: list<string>,
     depth: u32,
 }
@@ -267,6 +287,10 @@ exports {
     // as-runner: as for open
     ntwk:tickets/rules.comment: func(ticket: string, text: string, as-runner: bool) -> result<string, string>,
     ntwk:tickets/rules.link: func(ticket: string, ref: string, as-runner: bool) -> result<string, string>,
+    // targets: the repos it changes, by name
+    ntwk:tickets/rules.plan: func(ticket: string, targets: list<string>, text: string, as-runner: bool) -> result<string, string>,
+    // of a plan of that ticket, by its whole id. Only an approve may have no text
+    ntwk:tickets/rules.review: func(ticket: string, plan: string, verdict: string, text: string, as-runner: bool) -> result<string, string>,
 
     // join a project I'm a member of, through a member's key
     ntwk:tickets/rules.join: func(project: string, via: string) -> result<_, string>,
