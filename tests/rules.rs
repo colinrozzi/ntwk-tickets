@@ -518,7 +518,7 @@ async fn a_plan_or_a_review_that_is_not_one_does_not_count() {
     // no member; no target, or one that isn't a repo's name; no text; no ticket
     then(&outsider, plan(&t, &["ntwk"], "mine"));
     then(&me, plan(&t, &[], "where?"));
-    for target in ["~/work/ntwk", "ntwk@main", "ntwk,chat", "ntwk chat", "ntwk\tchat", ""] {
+    for target in ["~/work/ntwk", "ntwk@main", "ntwk#12", "ntwk,chat", "ntwk chat", "ntwk\tchat", "-ntwk", ".", "..", "~", ""] {
         then(&me, plan(&t, &[target], "a bad target"));
         then(&me, plan(&t, &["ntwk", target], "a bad target after a good one"));
     }

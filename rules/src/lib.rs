@@ -484,9 +484,10 @@ fn a_key(x: &str) -> Result<(), String> {
     }
 }
 
-/// A repo's name: one word. Not a path, nor a branch of it: those are one machine's, and a plan is read on all
+/// A repo's name, as ntwk-agents has them: letters, digits, -, _ and . only. Not a path, which is one machine's, as a
+/// plan is read on all; nor a branch or a PR of it
 fn is_repo(x: &str) -> bool {
-    !x.is_empty() && !x.contains(|c: char| matches!(c, '/' | ',' | '@') || c.is_whitespace() || c.is_control())
+    !matches!(x, "" | "." | "..") && !x.starts_with('-') && x.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 /// An event as ntwk-client read it, as these rules see it
@@ -865,7 +866,7 @@ fn plan(ticket: String, targets: Vec<String>, said: String, as_runner: bool) -> 
         let mut of = String::new();
         for t in &targets {
             if !is_repo(t) || t.len() > MAX_NAME {
-                return Err(format!("a target is a repo's name, with no path or branch, not {}", t));
+                return Err(format!("a target is a repo's name, of letters, digits, -, _ and ., not {}", t));
             }
             of.push_str(&format!("target {}\n", t));
         }

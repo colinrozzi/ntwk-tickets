@@ -108,7 +108,7 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             return Err("a plan wants a --target for each repo it changes".to_string());
         }
         if let Some(t) = a.targets.iter().find(|t| !is_repo(t)) {
-            return Err(format!("{t} isn't a target: that's a repo's name, as ntwk-tickets, with no path or branch"));
+            return Err(format!("{t} isn't a target: that's a repo's name, as ntwk-tickets, of letters, digits, -, _ and ."));
         }
     }
     if command == "review" {
@@ -637,6 +637,8 @@ mod tests {
             ("plan", vec!["--target", "a@main", "t-123456", "do it"]),
             ("plan", vec!["--target", "a,b", "t-123456", "do it"]),
             ("plan", vec!["--target", "a b", "t-123456", "do it"]),
+            ("plan", vec!["--target", "a#12", "t-123456", "do it"]),
+            ("plan", vec!["--target", "..", "t-123456", "do it"]),
             ("plan", vec!["--target", "", "t-123456", "do it"]),
             ("comment", vec!["--target", "a", "t-123456", "hi"]),
             ("review", vec!["t-123456", "approve"]),

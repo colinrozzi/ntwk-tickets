@@ -25,9 +25,9 @@ pub const STATUSES: [&str; 4] = ["open", "in-progress", "done", "closed"];
 /// What a review may say of a plan
 pub const VERDICTS: [&str; 3] = ["approve", "changes", "ask"];
 
-/// Whether a plan can have this as a target: a repo's name, one word, with no path or branch
+/// Whether a plan can have this as a target: a repo's name, of letters, digits, -, _ and . only, so no path, branch or PR
 pub fn is_repo(x: &str) -> bool {
-    !x.is_empty() && !x.contains(|c: char| matches!(c, '/' | ',' | '@') || c.is_whitespace() || c.is_control())
+    !matches!(x, "" | "." | "..") && !x.starts_with('-') && x.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
