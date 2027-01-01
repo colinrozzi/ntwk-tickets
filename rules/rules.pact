@@ -261,7 +261,8 @@ exports {
     // parent: a ticket of the same project, or "". as-runner: signed with the key ntwk-runner (if the
     // app was given it), not mine, and says it's my runner's
     ntwk:tickets/rules.open: func(project: string, title: string, body: string, parent: string, as-runner: bool) -> result<string, string>,
-    ntwk:tickets/rules.status: func(ticket: string, status: string) -> result<string, string>,
+    // as-runner: as for open, and it may if the ticket is assigned to it, as anyone may
+    ntwk:tickets/rules.status: func(ticket: string, status: string, as-runner: bool) -> result<string, string>,
     ntwk:tickets/rules.assign: func(ticket: string, key: string) -> result<string, string>,
     // as-runner: as for open
     ntwk:tickets/rules.comment: func(ticket: string, text: string, as-runner: bool) -> result<string, string>,

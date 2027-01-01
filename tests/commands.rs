@@ -329,9 +329,17 @@ async fn a_runner_signs_what_its_agents_say_once_it_is_a_member() {
     let mine = text(&whole["reporter"]);
     assert_eq!(changes, [(runner.as_str(), "done, see --as the PR"), (runner.as_str(), "https://example.com/pr/2"), (mine, "thanks")]);
 
-    // a ticket's status and whose it is stay a person's
+    // a ticket it wasn't given isn't its to finish, and whose a ticket is stays a person's to say
     let (s, a) = tokio::join!(me.cmd(&["status", "--as", "runner", name, "done"]), me.cmd(&["assign", "--as", "runner", name, "me"]));
-    assert_eq!((s.status.code(), a.status.code()), (Some(2), Some(2)));
+    assert_eq!((s.status.code(), a.status.code()), (Some(1), Some(2)));
+    assert!(err(&s).contains("only its reporter, its assignee"), "{s:?}");
+    assert_eq!(text(&me.json(&["show", name]).await["status"]), "open");
+    // the one it was given is: the agent on it says when it's done, and the runner signs that
+    me.ok(&["assign", name, &runner[..8]]).await;
+    me.ok(&["status", "--as", "runner", name, "done"]).await;
+    let whole = me.json(&["show", name]).await;
+    let last = whole["changes"].as_array().unwrap().last().unwrap();
+    assert_eq!((text(&whole["status"]), text(&last["author"]), text(&last["text"])), ("done", runner.as_str(), "done"));
 }
 
 impl Someone<'_> {

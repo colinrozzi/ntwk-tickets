@@ -41,6 +41,18 @@ a member is, by what the author had seen, so being removed from the project ends
 coordinator's choice of what the agent on it recommended. That what the author had seen is what's judged: ticket
 t-e2fef8f8197b, as above.*
 
+## Whoever does a ticket says when it's done
+
+Colin, 2027-01-01: "I think it makes a lot of sense for the implementor of something to be the one to say when
+something is done".
+
+**So:** an agent makes the ticket it was given `done`, signed by its runner (`status --as runner`). The rules
+needn't change: the ticket is assigned to the runner, and an assignee runs it. A runner still can't finish a
+ticket it wasn't given, nor say whose a ticket is.
+
+*Colin, 2027-01-01 (ticket t-7cd244e5249e). That it's `status --as runner`, for any status, and that `assign` stays a
+person's: decided in building, there. The command refused it before, though what it writes would have counted.*
+
 ## Every node writes what the rules accept
 
 The rules are a state machine from a project's ntwk to an accepting one, whose events mirror the graph of the
