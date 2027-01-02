@@ -132,8 +132,8 @@ ntwk-tickets review t-3f9a2c 81d0e4c2a7b3 approve
   an approval back, whether it comes before or after. Only a newer plan does: it isn't approved until a review of it says so. A review of an older plan is kept, and says nothing of the newer one, whenever it comes.
 - **Last** is by the order every node has (above): of two plans, or of a `changes` and an `ask`, whose authors hadn't seen each
   other's, depth and then id decide. Which one wins means nothing, but it's the same one everywhere.
-- **A target is a repo's name,** `ntwk-tickets`: letters, digits, `-`, `_` and `.`, and no `-` first, as `ntwk-agents
-  work` takes a name. It's not a path, a branch or a PR: a plan is read on every machine, and where a repo is differs between them.
+- **A target is a repo's name,** `ntwk-tickets`: at most 64 letters, digits, `-`, `_` and `.`, and no `-` first, as `ntwk-agents
+  work` takes a name (of any length). It's not a path, a branch or a PR: a plan is read on every machine, and where a repo is differs between them.
 - **A review names its plan,** by its id, so it's never taken for one of a newer plan that came meanwhile. It counts
   if the plan is of that ticket, and the review's author had seen it.
 - Any member may write either, also a review of their own plan: one runner signs for all its agents, so the rules

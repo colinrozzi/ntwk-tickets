@@ -25,7 +25,7 @@
 //   kind link\nticket <id>\nref <ref>\n                      by any member
 //   kind plan\nticket <id>\ntarget <repo>\n...\n\n<text>    how to do it, by any member: one or more
 //                                                          targets, the repos it changes, each by its
-//                                                          name (letters, digits, -, _ and ., not
+//                                                          name (1 to 64 letters, digits, -, _ and ., not
 //                                                          starting with -, and not . or ..: no path, which
 //                                                          is one machine's), and a text
 //   kind plan-review\nticket <id>\nplan <id>\nverdict <verdict>\n\n<text>

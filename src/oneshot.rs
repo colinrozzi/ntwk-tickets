@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ntwk_tickets::names::{find_key, find_plan, find_project, find_ticket};
-use ntwk_tickets::{is_repo, App, Change, Options, Project, Signs, Ticket, STATUSES, UNLISTED, VERDICTS};
+use ntwk_tickets::{is_repo, App, Change, Options, Project, Signs, Ticket, MAX_REPO, STATUSES, UNLISTED, VERDICTS};
 
 use crate::merged::{ask_all, finished, prs, since_finished, Pr};
 use crate::{home, USAGE};
@@ -108,7 +108,7 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             return Err("a plan wants a --target for each repo it changes".to_string());
         }
         if let Some(t) = a.targets.iter().find(|t| !is_repo(t)) {
-            return Err(format!("{t} isn't a target: that's a repo's name, as ntwk-tickets, of letters, digits, -, _ and ."));
+            return Err(format!("{t} isn't a target: that's a repo's name, as ntwk-tickets, of at most {MAX_REPO} letters, digits, -, _ and ., and no - first"));
         }
     }
     if command == "review" {

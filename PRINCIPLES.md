@@ -62,7 +62,9 @@ tickets state machine to incorporate a plan and plan reviews".
 **So:** a plan is an event, with its text and its targets, and a review is one that names its plan and has a verdict
 the rules know. Anything else is refused. What's only for people to read stays a comment.
 
-*Colin, 2027-01-01 (ticket t-a4da54ad7e12).*
+*The words quoted are Colin's. The plan and review events, with a verdict the rules check: ticket t-a4da54ad7e12, as agreed with
+Colin, 2027-01-01. The heading's rule, for whatever others act on, and that what's only for people to read stays a comment:
+decided in building, there.*
 
 ## Approval is read off a ticket, not set
 

@@ -511,14 +511,14 @@ async fn a_plan_or_a_review_that_is_not_one_does_not_count() {
     let other = s.write(&me, &p, &[&t], &ticket("b"));
     let said = s.write(&me, &p, &[&other], &comment(&t, "on it"));
     let theirs = s.write(&me, &p, &[&said], &plan(&other, &["ntwk"], "another's"));
-    let good = s.write(&member, &p, &[&theirs], &plan(&t, &["ntwk-tickets", "ntwk.rs"], "do it\n\ntarget x"));
+    let good = s.write(&member, &p, &[&theirs], &plan(&t, &["ntwk-tickets", &"n.".repeat(32)], "do it\n\ntarget x"));
 
     let mut last = good.clone();
     let mut then = |who: &Who, body: String| last = s.write(who, &p, &[&last], &body);
     // no member; no target, or one that isn't a repo's name; no text; no ticket
     then(&outsider, plan(&t, &["ntwk"], "mine"));
     then(&me, plan(&t, &[], "where?"));
-    for target in ["~/work/ntwk", "ntwk@main", "ntwk#12", "ntwk,chat", "ntwk chat", "ntwk\tchat", "-ntwk", ".", "..", "~", ""] {
+    for target in ["~/work/ntwk", "ntwk@main", "ntwk#12", "ntwk,chat", "ntwk chat", "ntwk\tchat", "-ntwk", ".", "..", "~", "", &"n".repeat(65)] {
         then(&me, plan(&t, &[target], "a bad target"));
         then(&me, plan(&t, &["ntwk", target], "a bad target after a good one"));
     }
@@ -545,7 +545,7 @@ async fn a_plan_or_a_review_that_is_not_one_does_not_count() {
     let (a, changes) = &tickets[0];
     assert_eq!(texts(changes), ["on it", "do it\n\ntarget x", "", "which?"]);
     assert_eq!(changes.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["comment", "plan", "plan-review", "comment"]);
-    assert_eq!((changes[1].targets.join(" "), &changes[1].plan, &changes[1].verdict), ("ntwk-tickets ntwk.rs".into(), &None, &None));
+    assert_eq!((changes[1].targets.join(" "), &changes[1].plan, &changes[1].verdict), (format!("ntwk-tickets {}", "n.".repeat(32)), &None, &None));
     assert_eq!((changes[2].targets.len(), changes[2].plan.as_deref(), changes[2].verdict.as_deref()), (0, hex_of_id(&good), Some("ask")));
     assert_eq!((stands(a), a.status.as_str(), a.comments), ((hex_of_id(&good), Some("ask")), "open", 2), "and it's no status");
     assert_eq!(stands(&tickets[1].0), (hex_of_id(&theirs), None));

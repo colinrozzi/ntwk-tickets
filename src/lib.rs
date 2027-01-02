@@ -25,9 +25,12 @@ pub const STATUSES: [&str; 4] = ["open", "in-progress", "done", "closed"];
 /// What a review may say of a plan
 pub const VERDICTS: [&str; 3] = ["approve", "changes", "ask"];
 
-/// Whether a plan can have this as a target: a repo's name, of letters, digits, -, _ and . only, so no path, branch or PR
+/// The longest name of a repo, in bytes: the rules' own
+pub const MAX_REPO: usize = 64;
+
+/// Whether a plan can have this as a target: a repo's name, of at most [`MAX_REPO`] letters, digits, -, _ and ., so no path, branch or PR
 pub fn is_repo(x: &str) -> bool {
-    !matches!(x, "" | "." | "..") && !x.starts_with('-') && x.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    x.len() <= MAX_REPO && !matches!(x, "" | "." | "..") && !x.starts_with('-') && x.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]

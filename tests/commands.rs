@@ -603,15 +603,18 @@ async fn a_ticket_is_planned_and_its_plan_reviewed() {
 
     // asked wrongly, or of a plan that isn't there: nothing is written
     let before = events(&me.home().join("keep/node"));
-    let (a, b, c, d, e) = tokio::join!(
+    let long = "n".repeat(65);
+    let (a, b, c, d, e, f) = tokio::join!(
         me.cmd(&["review", name, &one, "fine"]),
         me.cmd(&["review", name, &one, "changes"]),
         me.cmd(&["plan", "--target", "~/work/ntwk", name, "x"]),
         me.cmd(&["review", other, &one, "approve"]),
-        me.cmd(&["review", name, "000000", "approve"])
+        me.cmd(&["review", name, "000000", "approve"]),
+        me.cmd(&["plan", "--target", &long, name, "x"])
     );
-    assert_eq!([&a, &b, &c, &d, &e].map(|o| o.status.code()), [Some(2), Some(2), Some(2), Some(1), Some(1)]);
+    assert_eq!([&a, &b, &c, &d, &e, &f].map(|o| o.status.code()), [Some(2), Some(2), Some(2), Some(1), Some(1), Some(2)]);
     assert!(err(&a).contains("approve, changes, ask") && err(&c).contains("a repo's name"), "{a:?} {c:?}");
+    assert!(err(&f).contains("at most 64 letters"), "{f:?}");
     assert!(err(&d).contains("no plan") && err(&e).contains("no plan 000000"), "{d:?} {e:?}");
     assert_eq!(events(&me.home().join("keep/node")), before);
 
