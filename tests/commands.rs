@@ -232,6 +232,22 @@ async fn a_command_that_hasnt_caught_up_says_so() {
     assert!(other.changes(&t).await.unwrap().iter().any(|c| c.text == "late"));
 }
 
+/// A command in a home with an event its node can't read says which home, and doesn't answer without it
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_whose_store_cant_be_read_says_where() {
+    let w = World::new();
+    let me = w.me();
+    let k = me.keep().await;
+    me.ok(&["project", "new", "ntwk"]).await;
+    let t = me.json(&["new", "ntwk", "x"]).await;
+    drop(k);
+    let node = me.home().join("spare/1/node");
+    std::fs::remove_file(node.join("events").join(format!("sha256:{}", text(&t["id"])))).unwrap();
+    let o = me.cmd(&["ls"]).await;
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(1), ""), "{o:?}");
+    assert!(err(&o).contains(&*node.canonicalize().unwrap().to_string_lossy()), "{o:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_at_once_keep_stores_of_their_own() {
     let w = World::new();

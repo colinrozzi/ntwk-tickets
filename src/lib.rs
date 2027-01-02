@@ -190,6 +190,15 @@ impl Drop for Task {
     }
 }
 
+/// Why a call to the app in `home` failed: what it says, or that there's no core left to ask, which it can't
+/// say well
+async fn why(root: &ActorHandle, home: &Path, e: String) -> String {
+    match runtime::call(root, "ntwk:tickets/peers.status", vec![]).await {
+        Ok(_) => e,
+        Err(_) => format!("the app in {} has ended, or part of it ({e}). If it does each time, its node can't read its store, {}", home.display(), home.join("node").display()),
+    }
+}
+
 /// The app, running. Dropping it takes it out of the peers folder
 pub struct App {
     runtime: runtime::Runtime,
@@ -249,7 +258,10 @@ impl App {
             Signs::Runner => "ntwk:tickets/app.setup-as-runner",
             Signs::Coordinator => "ntwk:tickets/app.setup-as-coordinator",
         };
-        runtime::call(&root, setup, vec![s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST)]).await?;
+        if let Err(e) = runtime::call(&root, setup, vec![s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST)]).await {
+            // what setup itself refuses, it says: a taken address, a key that isn't there
+            return Err(if e == "ChannelClosed" { why(&root, &home, e).await } else { e });
+        }
         let unlisted = opts.sync.ends_with(":0");
         let list_in = if unlisted { None } else { opts.peers_dir.clone() };
         let discovery = ntwk_syncer::discover(root.clone(), "ntwk:tickets/peers", opts.sync.clone(), list_in)?;
@@ -291,12 +303,8 @@ impl App {
         }
     }
 
-    /// Why a call failed: what it says, or that there's no core left to ask, which it can't say well
     async fn ended(&self, e: String) -> String {
-        match self.core().await {
-            Ok(_) => e,
-            Err(_) => format!("the app in {} has ended, or part of it ({e}). If it does each time, its node can't read its store, {}", self.home.display(), self.home.join("node").display()),
-        }
+        why(&self.root, &self.home, e).await
     }
 
     /// My key: how my nodes know each other, and who I write as (but see [`App::writer`])
