@@ -208,10 +208,17 @@ struct Project {
     now: Sight,
     /// one was accepted before others in the order: `now` isn't so until it's made again
     stale: bool,
+    /// its tickets, each with when something last happened to it (`State::count`)
+    touched: BTreeMap<String, u64>,
     /// the keys it's being joined through, until its genesis arrives
     via: BTreeSet<String>,
     /// another node of mine has it
     taken: bool,
+}
+
+/// Whether this is a project's genesis, if it's a genesis
+fn begins(e: &Ev) -> bool {
+    e.kind == "project" && !e.get("name").is_empty()
 }
 
 impl Project {
@@ -224,6 +231,7 @@ impl Project {
             heads: BTreeSet::new(),
             now: Sight::default(),
             stale: false,
+            touched: BTreeMap::new(),
             via: BTreeSet::new(),
             taken: false,
         }
@@ -236,6 +244,11 @@ impl Project {
 
     fn here(&self) -> bool {
         self.genesis().is_some()
+    }
+
+    /// Whether it's no project, by its genesis, which is here: nothing of it will ever count
+    fn is_other(&self) -> bool {
+        self.events.get(&self.id).is_some_and(|e| !begins(e))
     }
 
     fn creator(&self) -> &str {
@@ -253,7 +266,7 @@ impl Project {
                 None => follows.extend(p.follows.iter().cloned()),
             }
         }
-        let counts = if e.id == self.id { e.kind == "project" && !e.get("name").is_empty() } else { self.here() && self.judge(e, &self.seen(&follows)) };
+        let counts = if e.id == self.id { begins(e) } else { self.here() && self.judge(e, &self.seen(&follows)) };
         let depth = follows.iter().filter_map(|f| self.events[f].depth).max().map_or(0, |d| d + 1);
         if counts {
             for f in &follows {
@@ -276,6 +289,16 @@ impl Project {
     fn accept(&self, id: &str) -> Option<Value> {
         let e = self.events.get(id).filter(|e| e.depth.is_some())?;
         Some(rec("accepted", vec![("event", s(&format!("{}{}", ID, id))), ("follows", strings(&named(e.follows.iter().cloned())))]))
+    }
+
+    /// Something happened to an accepted event's ticket, wherever in the order it is: to no other, as what
+    /// one event says is of one ticket
+    fn touch(&mut self, id: &str, at: u64) {
+        let Some(e) = self.events.get(id).filter(|e| e.depth.is_some()) else { return };
+        let ticket = if e.kind == "ticket" { e.id.as_str() } else { e.id("ticket") };
+        if !ticket.is_empty() {
+            self.touched.insert(ticket.to_string(), at);
+        }
     }
 
     /// What the accepted events make of it, after some came before others
@@ -362,6 +385,8 @@ struct State {
     outputs: BTreeSet<String>,
     /// events of mine asked about, and whether a peer has shown it holds them
     asked: BTreeMap<String, bool>,
+    /// how many times these rules learned of events, but for ntwks that are no project
+    count: u64,
 }
 
 static STATE: StateCell<State> = StateCell::new();
@@ -563,6 +588,10 @@ fn ticket_value(p: &Project, id: &str, t: &Ticket) -> Value {
     )
 }
 
+fn changes_value(p: &Project, t: &Ticket) -> Value {
+    list("change", t.changes.iter().map(|c| change_value(&p.events[c])).collect())
+}
+
 fn change_value(e: &Ev) -> Value {
     let said = match e.kind.as_str() {
         "status" => e.get("status"),
@@ -679,7 +708,7 @@ fn setup(node: String, watcher: String) -> Value {
                 false
             }
         };
-        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), produces, told: BTreeSet::new(), outputs: BTreeSet::new(), asked: BTreeMap::new() });
+        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), produces, told: BTreeSet::new(), outputs: BTreeSet::new(), asked: BTreeMap::new(), count: 0 });
         // every event from the first, and the ones still to come
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
@@ -751,10 +780,25 @@ fn changes(ticket: String) -> Value {
     let r = set_up().and_then(|_| {
         STATE.with(|st| {
             let (p, t) = st.projects.values().find_map(|p| p.now.tickets.get(&ticket).map(|t| (p, t))).ok_or("no such ticket")?;
-            Ok(list("change", t.changes.iter().map(|c| change_value(&p.events[c])).collect()))
+            Ok(changes_value(p, t))
         })
     });
     answer(r, ValueType::List(Box::new(ValueType::Record("change".to_string()))))
+}
+
+#[export(name = "ntwk:tickets/rules.changed")]
+fn changed(after: u64) -> Value {
+    let whole = |p: &Project, id: &String| p.now.tickets.get(id).map(|t| rec("whole", vec![("ticket", ticket_value(p, id, t)), ("changes", changes_value(p, t))]));
+    let (now, tickets, others) = if STATE.is_set() {
+        STATE.with(|st| {
+            let since = |p: &Project| p.touched.iter().filter(|(_, at)| **at > after).filter_map(|(id, _)| whole(p, id)).collect::<Vec<_>>();
+            let others = st.projects.values().filter(|p| p.is_other()).map(|p| p.id.clone()).collect();
+            (st.count, st.projects.values().flat_map(since).collect(), others)
+        })
+    } else {
+        (0, Vec::new(), Vec::new())
+    };
+    rec("news", vec![("now", Value::U64(now)), ("tickets", list("whole", tickets)), ("others", strings(&others))])
 }
 
 #[export(name = "ntwk:tickets/rules.start")]
@@ -996,11 +1040,16 @@ fn noted(msg: Vec<u8>) -> Value {
                 p.ids.insert(ev.id.clone());
                 p.events.entry(ev.id.clone()).or_insert(ev);
             }
+            // another app's ntwk may be busy, and is nothing to wait for
+            if !p.is_other() {
+                st.count += 1;
+            }
             let mut accepts = Vec::new();
             for place in items(&new) {
                 let id = text(field(place, "id"));
                 p.deliver(&id);
                 accepts.extend(p.accept(&id));
+                p.touch(&id, st.count);
             }
             p.settle();
             if p.here() {

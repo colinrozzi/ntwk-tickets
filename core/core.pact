@@ -66,6 +66,20 @@ record change {
     depth: u32,
 }
 
+// a ticket and its changes, as of one moment
+record whole {
+    ticket: ticket,
+    changes: list<change>,
+}
+
+// the tickets that something happened to after a moment, and the moment it's as of
+record news {
+    now: u64,
+    tickets: list<whole>,
+    // the ntwks whose genesis is here, and isn't a project's
+    others: list<string>,
+}
+
 record stored-event {
     id: string,
     scopes: list<string>,
@@ -129,6 +143,7 @@ imports {
         projects: func() -> list<project>,
         tickets: func() -> list<ticket>,
         changes: func(ticket: string) -> result<list<change>, string>,
+        changed: func(after: u64) -> news,
         start: func(name: string, members: list<string>) -> result<string, string>,
         add: func(project: string, key: string) -> result<string, string>,
         remove: func(project: string, key: string) -> result<string, string>,
@@ -172,6 +187,9 @@ exports {
     ntwk:tickets/core.projects: func() -> result<list<project>, string>,
     ntwk:tickets/core.tickets: func() -> result<list<ticket>, string>,
     ntwk:tickets/core.changes: func(ticket: string) -> result<list<change>, string>,
+    // the tickets that something happened to since this answered `after` (0: all there are). Another core, as one
+    // that's started again, counts from 0 again
+    ntwk:tickets/core.changed: func(after: u64) -> result<news, string>,
     ntwk:tickets/core.start: func(name: string, members: list<string>) -> result<string, string>,
     ntwk:tickets/core.add: func(project: string, key: string) -> result<string, string>,
     ntwk:tickets/core.remove: func(project: string, key: string) -> result<string, string>,

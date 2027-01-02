@@ -725,3 +725,59 @@ async fn a_ticket_is_planned_and_its_plan_reviewed() {
     let one = Some(one.as_str());
     assert_eq!(changes, [("plan", 2, None, None), ("plan-review", 0, one, Some("changes")), ("plan-review", 0, one, Some("approve")), ("plan-review", 0, one, Some("changes")), ("plan", 1, None, None)]);
 }
+
+/// What `show --follow` prints, a line each, as it comes
+fn lines(c: &mut Kill) -> std::sync::mpsc::Receiver<Value> {
+    use std::io::BufRead;
+    let out = std::io::BufReader::new(c.0.stdout.take().unwrap());
+    let (to, from) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for l in out.lines().map_while(Result::ok) {
+            if to.send(serde_json::from_str(&l).unwrap()).is_err() {
+                return;
+            }
+        }
+    });
+    from
+}
+
+/// A program follows the tickets: it reads each as `show` has it, then whether that's all, then what changes. It's told
+/// when no other node is left. What no one reads ends
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_program_follows_the_tickets() {
+    let w = World::new();
+    let me = w.me();
+    let keeper = me.keep().await;
+    me.ok(&["project", "new", "ntwk"]).await;
+    let t = me.json(&["new", "ntwk", "Fix it"]).await;
+    let id = text(&t["id"]);
+    let mut following = Kill(me.command(&["show", "--follow", "--json"]).spawn().unwrap());
+    let told = lines(&mut following);
+    let wait = Duration::from_secs(60);
+    let next = || {
+        let mut l = told.recv_timeout(wait).unwrap();
+        while l["in_step"] == false {
+            l = told.recv_timeout(wait).unwrap();
+        }
+        l
+    };
+    assert_eq!(next()["id"], id);
+    assert_eq!(next(), serde_json::json!({ "in_step": true }));
+    me.ok(&["comment", id, "It was the timer."]).await;
+    let (changed, mut shown) = (next(), me.json(&["show", id]).await);
+    shown.as_object_mut().unwrap().remove("children");
+    assert_eq!(changed, shown);
+
+    drop(keeper);
+    // (it may have said just before that it was)
+    while told.recv_timeout(wait).unwrap() != serde_json::json!({ "in_step": false }) {}
+    assert!(following.0.try_wait().unwrap().is_none(), "one may come back");
+
+    let mut unread = Kill(me.command(&["show", "--follow", "--json"]).spawn().unwrap());
+    drop(unread.0.stdout.take());
+    let start = std::time::Instant::now();
+    while unread.0.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < wait, "it goes on with no one to read it");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}

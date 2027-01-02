@@ -32,6 +32,7 @@ const USAGE: &str = "usage: ntwk-tickets keep                  a node that stays
          new [--as runner] [--parent <ticket>] <project> <title> [body...]
          ls [--project <project>] [--status <status>] [--assignee <key|me>] [--parent <ticket>]
          show <ticket>
+         show --follow --json               every ticket, a line each, and each again when it changes
          merged [--project <project>] [<ticket>...]
                                             make the tickets whose PRs are merged done (asks gh)
          status [--as runner] <ticket> <status>

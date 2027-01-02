@@ -36,6 +36,7 @@ ntwk-tickets ls --project ntwk --status open --json
 | `new [--as runner] [--parent <ticket>] <project> <title> [body...]` | open a ticket, perhaps as part of another of the project |
 | `ls [--project <p>] [--status <s>] [--assignee <key\|me>] [--parent <ticket>]` | |
 | `show <ticket>` | with its parts, how its plan stands, and all that happened to it: its comments, links, plans, reviews, statuses and assignees |
+| `show --follow --json` | every ticket, and each again whenever something happens to it, until it's stopped (see Following) |
 | `status [--as runner] <ticket> <status>` | `open`, `in-progress`, `done` or `closed` |
 | `assign <ticket> <key\|me>` | |
 | `comment [--as runner] <ticket> <text...>` | as runner: signed by this machine's runner, for its agent (see Who signs) |
@@ -200,6 +201,28 @@ ntwk-tickets status --as coordinator t-3f9a2c in-progress
 - As with the runner's, only events are signed with it: the node is yours, and syncs as `ntwk-me`.
 - It's a member like any other, so it runs only the tickets it opened or that are assigned to it, until the
   project's creator makes it a manager: `ntwk-tickets project manager ntwk <its key>`.
+
+## Following
+
+A program that acts on tickets as they change reads them from one command that stays up, instead of asking again and again:
+
+```sh
+ntwk-tickets show --follow --json
+```
+
+It prints JSON, one value a line:
+
+- **A ticket**, as `show --json` has it but without its `children`, as each of those is told of by itself. First every ticket
+  there is, of every project, then one again, whole, whenever something happens to it. It's how the ticket stands and not
+  what happened, so a program that starts again needs no place to go on from. It may be told of one that's as it was: after its
+  core was started again, it's told of all.
+- **`{"in_step": true}`** once it has caught up with the other nodes here, and every ticket has been told. `false`: no other node
+  is up, or this one hasn't caught up with them, and no ticket is told of until it has. It's said when it changes, and every
+  30 seconds, so silence for much longer means that something's wrong.
+
+In step is two seconds with nothing new, which is a guess, as a command's is. A ntwk that another node offers and that
+turns out to be no project isn't waited for. It takes no ticket and no `--timeout`. It ends when it's stopped, when it finds that nobody reads it
+any more (within half a minute), or, exiting 1, when its store can't be read.
 
 ## Done when it's merged
 
