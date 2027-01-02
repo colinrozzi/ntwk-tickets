@@ -19,7 +19,8 @@ pub const COMMANDS: [&str; 13] = ["me", "projects", "project", "new", "ls", "sho
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Asked wrongly; no other node is up; timed out (as timeout(1) says it)
+/// Asked wrongly; no other node is up, so nothing was written, or what was read is only what was known last;
+/// timed out (as timeout(1) says it)
 pub const MISUSED: u8 = 2;
 const ALONE: u8 = 3;
 const TIMED_OUT: u8 = 124;
@@ -152,12 +153,15 @@ pub async fn main(command: &str, args: &[&str]) -> ExitCode {
         }
     };
     let waiting = RefCell::new("starting up".to_string());
-    let behind = Cell::new(false);
-    match tokio::time::timeout(args.timeout, run(command, &args, &waiting, &behind)).await {
+    let lacks = Cell::new(None);
+    let done = tokio::time::timeout(args.timeout, run(command, &args, &waiting, &lacks)).await;
+    let alone = lacks.get() == Some(LONE);
+    match done {
+        Ok(Ok(())) if alone => ExitCode::from(ALONE),
         Ok(Ok(())) => ExitCode::SUCCESS,
-        Ok(Err(Failed::Missing(e))) if behind.get() => {
-            eprintln!("ntwk-tickets: {e} ({BEHIND}: it may not have come yet)");
-            ExitCode::FAILURE
+        Ok(Err(Failed::Missing(e))) if lacks.get().is_some() => {
+            eprintln!("ntwk-tickets: {e} ({}: it may not have come yet)", lacks.get().unwrap_or_default());
+            if alone { ExitCode::from(ALONE) } else { ExitCode::FAILURE }
         }
         Ok(Err(Failed::Because(e) | Failed::Missing(e))) => {
             eprintln!("ntwk-tickets: {e}");
@@ -182,8 +186,8 @@ enum Answer {
     Ticket(String),
 }
 
-/// `waiting`: what it's at; `behind`: whether this home hadn't caught up with the others
-async fn run(command: &str, args: &Args, waiting: &RefCell<String>, behind: &Cell<bool>) -> Result<(), Failed> {
+/// `waiting`: what it's at; `lacks`: why this home may not have all that the others do, if so ([`BEHIND`] or [`LONE`])
+async fn run(command: &str, args: &Args, waiting: &RefCell<String>, lacks: &Cell<Option<&'static str>>) -> Result<(), Failed> {
     let mut opts = Options::new(home().join("cli"), UNLISTED.to_string());
     opts.signs = args.signs;
     let app = App::run_spare(opts, false, &home().join("spare"), false).await?;
@@ -197,12 +201,13 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>, behind: &Cel
     let caught_up = app.caught_up().await?;
     let alone = caught_up.is_none();
     if caught_up == Some(false) {
-        behind.set(true);
+        lacks.set(Some(BEHIND));
         eprintln!("ntwk-tickets: {BEHIND}: this goes by what's here so far, which may be old");
     }
     if matches!(command, "projects" | "ls" | "show") {
         if alone {
-            eprintln!("ntwk-tickets: no other node is up here: this is what was known last");
+            lacks.set(Some(LONE));
+            eprintln!("ntwk-tickets: {LONE}: this is what was known last");
         }
         return match command {
             "projects" => projects(&app, args.json).await.map_err(Failed::from),
@@ -214,7 +219,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>, behind: &Cel
     // nothing is written until someone is there to take it: else it would wait in this home, and
     // happen whenever a later command took that up
     if alone {
-        return Err(Failed::Alone("no other node is up here".to_string()));
+        return Err(Failed::Alone(LONE.to_string()));
     }
     if command == "merged" {
         return merged(&app, args, &now).await;
@@ -337,6 +342,7 @@ const WRITTEN: &str = "it's written, but no other node has said it has it. It's 
 
 /// What's said of an answer, or a change, from a home that others may have more than
 const BEHIND: &str = "this home hasn't caught up with the other nodes";
+const LONE: &str = "no other node is up here";
 
 /// Wait until another node has an event of a project: one with this key, or any if none
 async fn reach(app: &App, project: &str, event: &str, whose: Option<&str>) -> Result<(), String> {

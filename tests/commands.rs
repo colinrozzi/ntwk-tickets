@@ -169,7 +169,8 @@ async fn with_no_other_node_nothing_is_written() {
     let (o, l) = tokio::join!(me.cmd(&["project", "new", "ghost"]), me.cmd(&["ls", "--json"]));
     assert_eq!(o.status.code(), Some(3), "{o:?}");
     assert!(err(&o).contains("no other node is up here") && err(&o).contains("nothing was written"), "{o:?}");
-    assert_eq!((l.status.code(), out(&l).as_str()), (Some(0), "[]"));
+    // a read answers with what was known, and its exit code says that it's only that
+    assert_eq!((l.status.code(), out(&l).as_str()), (Some(3), "[]"), "{l:?}");
     assert!(err(&l).contains("no other node is up"), "{l:?}");
 
     let k = me.keep().await;
@@ -181,6 +182,19 @@ async fn with_no_other_node_nothing_is_written() {
     assert_eq!(w.listed(), 1);
     let o = me.cmd(&["status", text(&t["name"]), "done"]).await;
     assert_eq!(o.status.code(), Some(3), "{o:?}");
+    let name = text(&t["name"]);
+    let shown = me.cmd(&["show", "--json", name]).await;
+    assert_eq!(serde_json::from_str::<Value>(&out(&shown)).unwrap()["id"], t["id"]);
+    let (listed, projects) = (me.cmd(&["ls"]).await, me.cmd(&["projects"]).await);
+    for (o, what) in [(&shown, name), (&listed, name), (&projects, "real")] {
+        assert!(o.status.code() == Some(3) && out(o).contains(what) && err(o).contains("no other node is up here"), "{o:?}");
+    }
+    // what isn't known here may be elsewhere, and the last line says so; any other failure is one all the same
+    let (not, wrong, mine) = (me.cmd(&["show", "t-ffffffffffff"]).await, me.cmd(&["ls", "--assignee", "alice"]).await, me.cmd(&["me"]).await);
+    let why = err(&not);
+    let last = why.lines().last().unwrap();
+    assert!(not.status.code() == Some(3) && last.contains("no ticket") && last.contains("no other node is up here"), "{not:?}");
+    assert_eq!((wrong.status.code(), mine.status.code()), (Some(1), Some(0)), "{wrong:?} {mine:?}");
     let stores = std::fs::read_dir(me.home().join("spare")).unwrap();
     assert_eq!(stores.map(|d| events(&d.unwrap().path().join("node"))).max(), Some(2));
 }

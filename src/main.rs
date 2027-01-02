@@ -57,7 +57,8 @@ const USAGE: &str = "usage: ntwk-tickets keep                  a node that stays
        comment, a plan's text or a review's
        (`--` ends them). A ticket goes by t- and the start of its id; a project by its name or the
        start of its id; a member by the start of their key. Exits 0 when done, 1 if it failed, 2 if
-       it was asked wrongly, 3 if no other node is up (nothing is written then), 124 if it timed out";
+       it was asked wrongly, 3 if no other node is up (nothing is written then, and what is read is
+       only what was known last), 124 if it timed out";
 
 fn home() -> PathBuf {
     if let Some(h) = std::env::var_os("NTWK_TICKETS_HOME") {
