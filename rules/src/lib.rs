@@ -958,16 +958,28 @@ fn read_of(stored: &[Value]) -> Vec<String> {
 
 #[export(name = "ntwk:tickets/rules.noted")]
 fn noted(msg: Vec<u8>) -> Value {
-    let answer = |events: Vec<Value>, policy: bool| rec("noted", vec![("events", list("stored-event", events)), ("policy", Value::Bool(policy))]);
+    let noted = |events: Vec<Value>, policy: bool, failed: Option<String>| {
+        let failed = Value::Option { inner_type: ValueType::String, value: failed.map(|e| Box::new(Value::String(e))) };
+        rec("noted", vec![("events", list("stored-event", events)), ("policy", Value::Bool(policy)), ("failed", failed)])
+    };
+    let answer = |events, policy| noted(events, policy, None);
+    let unread = |why: String| noted(Vec::new(), false, Some(why));
     if !STATE.is_set() {
         return answer(Vec::new(), false);
     }
-    let Value::Option { value: Some(n), .. } = notification(msg) else { return answer(Vec::new(), false) };
+    // ntwk-client answers none for a message that isn't the node's, and for one whose events it couldn't ask for
+    let told = msg.starts_with(b"ntwk-stored ");
+    let Value::Option { value: Some(n), .. } = notification(msg) else {
+        return if told { unread("the node didn't say what it stored".to_string()) } else { answer(Vec::new(), false) };
+    };
     let ids = read_of(items(field(&n, "stored").unwrap_or(&Value::Bool(false))));
     if ids.is_empty() {
         return answer(Vec::new(), false);
     }
-    let Ok(got) = ok(node_events(ids)) else { return answer(Vec::new(), false) };
+    let got = match ok(node_events(ids)) {
+        Ok(got) => got,
+        Err(e) => return unread(e),
+    };
     let mut stored = Vec::new();
     let mut of: BTreeMap<String, Vec<Ev>> = BTreeMap::new();
     for ev in items(&got).iter().map(read) {

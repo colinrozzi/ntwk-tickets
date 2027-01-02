@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+use ntwk_tickets::{App, Options, Signs};
 use serde_json::Value;
 
 struct World {
@@ -168,7 +169,8 @@ async fn with_no_other_node_nothing_is_written() {
     let (o, l) = tokio::join!(me.cmd(&["project", "new", "ghost"]), me.cmd(&["ls", "--json"]));
     assert_eq!(o.status.code(), Some(3), "{o:?}");
     assert!(err(&o).contains("no other node is up here") && err(&o).contains("nothing was written"), "{o:?}");
-    assert_eq!((l.status.code(), out(&l).as_str()), (Some(0), "[]"));
+    // a read answers with what was known, and its exit code says that it's only that
+    assert_eq!((l.status.code(), out(&l).as_str()), (Some(3), "[]"), "{l:?}");
     assert!(err(&l).contains("no other node is up"), "{l:?}");
 
     let k = me.keep().await;
@@ -180,8 +182,87 @@ async fn with_no_other_node_nothing_is_written() {
     assert_eq!(w.listed(), 1);
     let o = me.cmd(&["status", text(&t["name"]), "done"]).await;
     assert_eq!(o.status.code(), Some(3), "{o:?}");
+    let name = text(&t["name"]);
+    let shown = me.cmd(&["show", "--json", name]).await;
+    assert_eq!(serde_json::from_str::<Value>(&out(&shown)).unwrap()["id"], t["id"]);
+    let (listed, projects) = (me.cmd(&["ls"]).await, me.cmd(&["projects"]).await);
+    for (o, what) in [(&shown, name), (&listed, name), (&projects, "real")] {
+        assert!(o.status.code() == Some(3) && out(o).contains(what) && err(o).contains("no other node is up here"), "{o:?}");
+    }
+    // what isn't known here may be elsewhere, and the last line says so; any other failure is one all the same
+    let (not, wrong, mine) = (me.cmd(&["show", "t-ffffffffffff"]).await, me.cmd(&["ls", "--assignee", "alice"]).await, me.cmd(&["me"]).await);
+    let why = err(&not);
+    let last = why.lines().last().unwrap();
+    assert!(not.status.code() == Some(3) && last.contains("no ticket") && last.contains("no other node is up here"), "{not:?}");
+    assert_eq!((wrong.status.code(), mine.status.code()), (Some(1), Some(0)), "{wrong:?} {mine:?}");
     let stores = std::fs::read_dir(me.home().join("spare")).unwrap();
     assert_eq!(stores.map(|d| events(&d.unwrap().path().join("node"))).max(), Some(2));
+}
+
+/// A node that's up syncs a project whose genesis never comes, so no command can catch up with it. Each does what
+/// it can, and says that it hasn't
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_that_hasnt_caught_up_says_so() {
+    let w = World::new();
+    let me = w.me();
+    let opts = Options { home: w.at("other"), keys: w.at("me/keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: Some(w.at("peers/tickets")), signs: Signs::Me };
+    let other = App::run(opts).await.unwrap();
+    let p = other.start("ntwk", &[]).await.unwrap();
+    while !other.projects().await.unwrap().iter().any(|x| x.here && x.id == p) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let t = other.open(&p, "x", "").await.unwrap();
+    let name = &t[..12];
+    let behind = "hasn't caught up";
+    let o = me.cmd(&["show", name]).await;
+    assert!(o.status.success() && !err(&o).contains(behind), "{o:?}");
+
+    other.join(&"ab".repeat(32), other.key()).await.unwrap();
+    let (found, not) = tokio::join!(me.cmd(&["show", "--json", name]), me.cmd(&["show", "t-ffffffffffff"]));
+    assert!(found.status.success() && err(&found).contains(behind), "{found:?}");
+    assert_eq!(serde_json::from_str::<Value>(&out(&found)).unwrap()["id"], t.as_str());
+    assert_eq!(not.status.code(), Some(1), "{not:?}");
+    let why = err(&not);
+    let last = why.lines().last().unwrap();
+    assert!(last.contains("no ticket") && last.contains(behind), "{not:?}");
+
+    // nor is a plan, or what `merged` is asked about. But a name that couldn't be one will never come
+    let none = "ab".repeat(6);
+    let (plan, merged, short, joined) =
+        tokio::join!(me.cmd(&["review", name, &none, "approve"]), me.cmd(&["merged", "t-ffffffffffff"]), me.cmd(&["show", "t-ff"]), me.cmd(&["project", "join", &p, other.key()]));
+    for (o, what) in [(plan, "no plan"), (merged, "no ticket")] {
+        let why = err(&o);
+        let last = why.lines().last().unwrap();
+        assert!(last.contains(what) && last.contains(behind), "{o:?}");
+    }
+    let (plan, member) = tokio::join!(me.cmd(&["review", name, "abc", "approve"]), me.cmd(&["assign", name, "alice"]));
+    for (o, what) in [(short, "isn't a ticket"), (plan, "no plan abc"), (member, "no member alice")] {
+        let why = err(&o);
+        let last = why.lines().last().unwrap();
+        assert!(last.contains(what) && !last.contains(behind), "{o:?}");
+    }
+    assert!(joined.status.success() && err(&joined).contains("not all of the project may have come"), "{joined:?}");
+
+    // it's written all the same, and as ever not done until another node has it
+    let o = me.cmd(&["comment", name, "late"]).await;
+    assert!(o.status.success() && err(&o).contains(behind), "{o:?}");
+    assert!(other.changes(&t).await.unwrap().iter().any(|c| c.text == "late"));
+}
+
+/// A command in a home with an event its node can't read says which home, and doesn't answer without it
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_whose_store_cant_be_read_says_where() {
+    let w = World::new();
+    let me = w.me();
+    let k = me.keep().await;
+    me.ok(&["project", "new", "ntwk"]).await;
+    let t = me.json(&["new", "ntwk", "x"]).await;
+    drop(k);
+    let node = me.home().join("spare/1/node");
+    std::fs::remove_file(node.join("events").join(format!("sha256:{}", text(&t["id"])))).unwrap();
+    let o = me.cmd(&["ls"]).await;
+    assert_eq!((o.status.code(), out(&o).as_str()), (Some(1), ""), "{o:?}");
+    assert!(err(&o).contains(&*node.canonicalize().unwrap().to_string_lossy()), "{o:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

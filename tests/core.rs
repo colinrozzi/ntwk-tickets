@@ -7,6 +7,7 @@ mod stalls;
 use std::path::Path;
 use std::time::Duration;
 
+use ntwk_host::theater::pack_bridge::{Value, ValueType};
 use ntwk_tickets::{App, Change, Options, Ticket};
 
 struct Peer {
@@ -271,6 +272,76 @@ async fn a_store_with_events_before_their_genesis_shows_every_ticket_whole() {
         assert_eq!(&ticket(&alone, &t.0.id, 2).await, t);
     }
     assert_eq!(alone.projects().await.unwrap(), a.core.projects().await.unwrap());
+}
+
+/// The node says there's more, and the core can't read it: it would go on without those events, and no one would
+/// know. So it ends, and the one that's started reads them all
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_core_that_cant_read_what_its_node_stored_is_started_again() {
+    let keys = tempfile::tempdir().unwrap();
+    let a = peer(keys.path()).await;
+    let p = a.core.start("ntwk", &[]).await.unwrap();
+    project(&a.core, &p, 1).await;
+    let t = a.core.open(&p, "x", "").await.unwrap();
+    let before = ticket(&a.core, &t, 0).await;
+
+    let (old, core) = a.core.core().await.unwrap();
+    let told = |message: &str| {
+        let bytes = message.bytes().map(Value::U8).collect();
+        ntwk_host::call(&core, "theater:simple/message-server-client.handle-send", vec![Value::List { elem_type: ValueType::U8, items: bytes }])
+    };
+    // not from its node: nothing to read
+    told("hello").await.unwrap();
+    assert_eq!(a.core.core().await.unwrap().0, old);
+    // a watch the node can't answer for
+    let _ = told("ntwk-stored w999").await;
+    until("another core", &a.core, || async { Ok(a.core.core().await.ok().filter(|(id, _)| *id != old)) }).await;
+    assert_eq!(ticket(&a.core, &t, 0).await, before);
+}
+
+/// An event its node has, and can't read: no core can have them all. The app says that it ended and where, and
+/// never answers without it. Once it can be read again, so can the rest
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_whose_store_cant_be_read_answers_nothing() {
+    let keys = tempfile::tempdir().unwrap();
+    let Peer { core: a, home } = peer(keys.path()).await;
+    let p = a.start("ntwk", &[]).await.unwrap();
+    project(&a, &p, 1).await;
+    let t = a.open(&p, "x", "").await.unwrap();
+    let before = ticket(&a, &t, 0).await;
+    drop(a);
+
+    let (event, aside) = (home.path().join(format!("node/events/sha256:{t}")), home.path().join("aside"));
+    std::fs::rename(&event, &aside).unwrap();
+    let node = home.path().canonicalize().unwrap().join("node").to_string_lossy().to_string();
+    let says = |why: &str| why.contains(&node);
+    // it may end before it has answered who it is, or after
+    let why = match App::run(options(home.path(), keys.path())).await {
+        Err(e) => e,
+        Ok(a) => {
+            let (mut last, mut failed) = (String::new(), 0);
+            for _ in 0..300 {
+                match a.tickets().await {
+                    Ok(_) => failed = 0,
+                    Err(e) => {
+                        assert!(says(&e), "{e}");
+                        (last, failed) = (e, failed + 1)
+                    }
+                }
+                if failed == 20 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert_eq!(failed, 20, "it still answers");
+            last
+        }
+    };
+    assert!(says(&why), "{why}");
+
+    std::fs::rename(&aside, &event).unwrap();
+    let a = App::run(options(home.path(), keys.path())).await.unwrap();
+    assert_eq!(ticket(&a, &t, 0).await, before);
 }
 
 /// The core stops: the root starts another, which rebuilds the tickets from the node, takes the

@@ -56,7 +56,10 @@ exits. A change prints the ticket or project as it is after it. Setting what's s
 - Exit codes: 0 done; 1 it failed, and stderr says why; 2 asked wrongly; 3 no other node is up that has
   the project (for a new or joined one: that's yours), and nothing was written; 124 timed out, and stderr
   says at what. `projects`, `ls` and `show` answer with no other node up too, from what their home knew
-  last, and say so on stderr.
+  last: they print it, say so on stderr, and exit 3, also if what they're asked for isn't known there.
+- A command that hasn't caught up with the other nodes after 5 s goes on, and stderr says so: its answer may be
+  old, what it writes follows only what had come, and a "no ticket" may only not have come yet. It exits as it
+  would have otherwise: 3 is only for no other node, not for being behind.
 
 Homes are in `$NTWK_TICKETS_HOME`, or `~/.local/share/ntwk-tickets`: `keep`, and `spare/1`, `spare/2`, ...
 It signs with your key from `$NTWK_KEYS` (`~/.local/share/ntwk/keys`), and nodes on this machine find
@@ -367,3 +370,9 @@ core's. Its grant of `runtime` is then children, and not built-in only, which wo
 - A removed member who writes on, with a node that doesn't refuse it, is heard if any member's node that
   hasn't yet learned of the removal takes it from them.
 - Knowing that a command has caught up: it waits for half a second with nothing new, as ntwk-agents does.
+- Reading the whole store before syncing. A core syncs as soon as it's up, while it still reads its store, so it
+  asks for much that it has; with a store of thousands of events a command may not catch up in its 5 s (t-5abf6e93b13a).
+  It may also take half a second's quiet while it reads for having caught up, and give an old answer with no warning.
+- Not waiting for a ntwk that will never be a project. Where your nodes sync one, every command waits its 5 s and says it
+  hasn't caught up, even if it has. Leaving those out has to come after the last: until then that wait is what
+  gets some answers right.

@@ -15,6 +15,7 @@ use std::time::Duration;
 use ntwk_host::theater::actor::ActorHandle;
 use ntwk_host::theater::id::TheaterId;
 use ntwk_host::theater::pack_bridge::{Value, ValueType};
+use runtime::Uncalled;
 
 /// Where tickets cores on this machine list themselves, to find each other: `$NTWK_PEERS/tickets`
 pub fn default_peers_dir() -> PathBuf {
@@ -190,6 +191,11 @@ impl Drop for Task {
     }
 }
 
+/// What to say when the app in `home`, or a part of it, has ended
+fn ended(home: &Path, e: &str) -> String {
+    format!("the app in {} has ended, or part of it ({e}). If it does each time, its node can't read its store, {}", home.display(), home.join("node").display())
+}
+
 /// The app, running. Dropping it takes it out of the peers folder
 pub struct App {
     runtime: runtime::Runtime,
@@ -200,6 +206,7 @@ pub struct App {
     sync: String,
     _discovery: ntwk_syncer::Discovery,
     _looking: Option<Task>,
+    home: PathBuf,
     _lock: File,
 }
 
@@ -248,7 +255,10 @@ impl App {
             Signs::Runner => "ntwk:tickets/app.setup-as-runner",
             Signs::Coordinator => "ntwk:tickets/app.setup-as-coordinator",
         };
-        runtime::call(&root, setup, vec![s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST)]).await?;
+        runtime::ask(&root, setup, vec![s(&home.to_string_lossy()), s(&opts.sync), s(ntwk_host::NODE_MANIFEST)]).await.map_err(|e| match e {
+            Uncalled::Refused(e) => e,
+            Uncalled::Ended(e) => ended(&home, &e),
+        })?;
         let unlisted = opts.sync.ends_with(":0");
         let list_in = if unlisted { None } else { opts.peers_dir.clone() };
         let discovery = ntwk_syncer::discover(root.clone(), "ntwk:tickets/peers", opts.sync.clone(), list_in)?;
@@ -266,7 +276,7 @@ impl App {
             }
             None => None,
         };
-        let mut app = App { runtime, root, key: String::new(), writer: String::new(), as_runner: opts.signs == Signs::Runner, sync: opts.sync, _discovery: discovery, _looking: looking, _lock: lock };
+        let mut app = App { runtime, root, key: String::new(), writer: String::new(), as_runner: opts.signs == Signs::Runner, sync: opts.sync, _discovery: discovery, _looking: looking, home, _lock: lock };
         app.key = text(app.call("me", vec![]).await?);
         app.writer = text(app.call("writer", vec![]).await?);
         Ok(app)
@@ -280,8 +290,12 @@ impl App {
     }
 
     async fn call(&self, f: &str, args: Vec<Value>) -> Result<Value, String> {
-        let (_, core) = self.core().await?;
-        ntwk_host::call(&core, &format!("ntwk:tickets/core.{f}"), args).await
+        // the root answers, and has no core, or the core it says has ended since
+        let (_, core) = self.core().await.map_err(|e| ended(&self.home, &e))?;
+        runtime::ask(&core, &format!("ntwk:tickets/core.{f}"), args).await.map_err(|e| match e {
+            Uncalled::Refused(e) => e,
+            Uncalled::Ended(e) => ended(&self.home, &e),
+        })
     }
 
     /// My key: how my nodes know each other, and who I write as (but see [`App::writer`])
@@ -460,7 +474,8 @@ impl App {
 
     /// The cores this one is connected to
     pub async fn connected(&self) -> Result<Vec<Peer>, String> {
-        let v = runtime::call(&self.root, "ntwk:tickets/peers.connected", vec![]).await?;
+        // a core that's up always answers this
+        let v = runtime::call(&self.root, "ntwk:tickets/peers.connected", vec![]).await.map_err(|e| ended(&self.home, &e))?;
         Ok(items(&v).iter().map(|p| Peer { key: string(field(p, "key")), projects: strings(field(p, "projects")) }).collect())
     }
 

@@ -210,6 +210,9 @@ record noted {
     // who syncs what changed (a project arrived, or its members changed): ntwk-sync should
     // refresh, and connections with more than they should have now be closed
     policy: bool,
+    // why the events it tells of couldn't be read, if so. They won't be told of again, so these rules
+    // lack them until they're set up afresh
+    failed: option<string>,
 }
 
 imports {
