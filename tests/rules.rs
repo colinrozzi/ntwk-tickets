@@ -677,3 +677,52 @@ async fn a_store_of_the_rules_before_plans_gets_an_output_by_these() {
     assert_eq!((tickets.len(), stands(&tickets[0]), tickets[0].status.as_str()), (1, (hex_of_id(&one), Some("approve")), "done"));
     assert_eq!(app.projects().await.unwrap().len(), 1);
 }
+
+/// What's written follows its chains: an event of the members' chain their heads, one on a ticket its
+/// ticket's and the members', so each ticket descends from its project and none from another
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_written_follows_its_members_and_its_ticket_only() {
+    let home = tempfile::tempdir().unwrap();
+    let opts = Options { home: home.path().into(), keys: home.path().join("keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: None, signs: ntwk_tickets::Signs::Me };
+    let app = App::run(opts).await.unwrap();
+    let p = app.start("chains", &[]).await.unwrap();
+    while !app.projects().await.unwrap().iter().any(|x| x.here && x.id == p) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // each once what it follows counts
+    let changes = |t: String, n: usize| {
+        let app = &app;
+        async move {
+            while app.ticket(&t).await.unwrap().map_or(0, |(_, c)| c.len()) < n {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    let a = app.open(&p, "a", "").await.unwrap();
+    let b = app.open(&p, "b", "").await.unwrap();
+    changes(b.clone(), 0).await;
+    let on_a = app.comment(&a, "on a").await.unwrap();
+    let on_b = app.comment(&b, "on b").await.unwrap();
+    changes(a.clone(), 1).await;
+    changes(b.clone(), 1).await;
+    let add = app.add(&p, &Who::new(9).hex()).await.unwrap();
+    while app.projects().await.unwrap().iter().find(|x| x.id == p).unwrap().members.len() < 2 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let again = app.comment(&a, "again").await.unwrap();
+    changes(a.clone(), 2).await;
+
+    let log = std::fs::read_to_string(home.path().join("node/log")).unwrap();
+    let parents = |id: &str| -> BTreeSet<String> {
+        let line = log.lines().find(|l| l.trim_start_matches("sha256:").starts_with(id)).expect(id);
+        let after = line.split(' ').nth(3).unwrap();
+        after.split(',').filter(|x| *x != "-").map(|x| x.trim_start_matches("sha256:").to_string()).collect()
+    };
+    let set = |ids: &[&str]| ids.iter().map(|x| x.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(parents(&a), set(&[&p]), "a ticket follows its members");
+    assert_eq!(parents(&b), set(&[&p]));
+    assert_eq!(parents(&on_a), set(&[&p, &a]), "and what's on it its ticket too");
+    assert_eq!(parents(&on_b), set(&[&p, &b]), "not another's");
+    assert_eq!(parents(&add), set(&[&p]), "the members' chain is its own");
+    assert_eq!(parents(&again), set(&[&add, &on_a]));
+}

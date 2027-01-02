@@ -207,6 +207,9 @@ struct Project {
     order: BTreeSet<(u32, String)>,
     /// the accepted events nothing accepted follows
     heads: BTreeSet<String>,
+    /// the same of each chain: its members' (by the project's id: the genesis, add, remove, manager) and each
+    /// ticket's (by its id). What's written follows its chains, not the whole project, so one ticket is read alone
+    chains: BTreeMap<String, BTreeSet<String>>,
     /// what all of them make of it
     now: Sight,
     /// one was accepted before others in the order: `now` isn't so until it's made again
@@ -232,6 +235,7 @@ impl Project {
             events: BTreeMap::new(),
             order: BTreeSet::new(),
             heads: BTreeSet::new(),
+            chains: BTreeMap::new(),
             now: Sight::default(),
             stale: false,
             touched: BTreeMap::new(),
@@ -253,6 +257,21 @@ impl Project {
         self.genesis().map_or("", |g| &g.author)
     }
 
+    /// The chain an event is of: its members' or a ticket's
+    fn chain<'a>(&'a self, e: &'a Ev) -> &'a str {
+        match e.kind.as_str() {
+            "project" | "add" | "remove" | "manager" => &self.id,
+            "ticket" => &e.id,
+            _ => e.id("ticket"),
+        }
+    }
+
+    /// What an event follows that's written now: the heads of its members' chain and, of one on a ticket, its
+    fn parents(&self, ticket: Option<&str>) -> Vec<String> {
+        let chain = |c: &str| self.chains.get(c).into_iter().flatten().cloned();
+        chain(&self.id).chain(ticket.into_iter().flat_map(chain)).collect()
+    }
+
     /// Judge an event whose parents have all been: ntwk-causal's order. It's judged by what it follows,
     /// so once is enough
     fn deliver(&mut self, id: &str) {
@@ -271,6 +290,10 @@ impl Project {
                 self.heads.remove(f);
             }
             self.heads.insert(id.to_string());
+            let chain = self.chain(&self.events[id]).to_string();
+            let heads = self.chains.entry(chain).or_default();
+            heads.retain(|h| !follows.contains(h));
+            heads.insert(id.to_string());
             self.order.insert((depth, id.to_string()));
             if self.order.last().map_or(false, |(_, last)| last == id) && !self.stale {
                 self.now.apply(&self.events[id]);
@@ -634,8 +657,8 @@ fn signer(as_runner: bool) -> &'static str {
     }
 }
 
-/// Of a project this key (mine, my coordinator's or my runner's) may write in. A new event follows all
-/// that's accepted, so what it's judged by is the project as it is now
+/// Of a project this key (mine, my coordinator's or my runner's) may write in. A new event follows its chains'
+/// heads, all that's accepted of them, so what it's judged by is its members and its ticket as they are now
 fn in_project<T>(project: &str, who: &str, f: impl FnOnce(&Project) -> Result<T, String>) -> Result<T, String> {
     set_up()?;
     STATE.with(|st| {
@@ -662,13 +685,9 @@ fn public(key: &str) -> Result<String, String> {
     }
 }
 
-fn heads(p: &Project) -> Vec<String> {
-    p.heads.iter().cloned().collect()
-}
-
-/// Write an event of a project, if `may` has nothing against it
-fn write(project: &str, key: &str, body: String, may: impl FnOnce(&Project) -> Result<(), String>) -> Result<String, String> {
-    let parents = in_project(project, &public(key)?, |p| may(p).map(|_| heads(p)))?;
+/// Write an event of a project, if `may` has nothing against it: of its members' chain, or of a ticket's
+fn write(project: &str, ticket: Option<&str>, key: &str, body: String, may: impl FnOnce(&Project) -> Result<(), String>) -> Result<String, String> {
+    let parents = in_project(project, &public(key)?, |p| may(p).map(|_| p.parents(ticket)))?;
     publish(key, Some(project), parents, body)
 }
 
@@ -677,7 +696,7 @@ fn write_on(ticket: &str, key: &str, runs: bool, kind: &str, rest: &str, may: im
     set_up()?;
     let project = STATE.with(|st| st.projects.values().find(|p| p.now.tickets.contains_key(ticket)).map(|p| p.id.clone())).ok_or("no such ticket")?;
     let who = public(key)?;
-    write(&project, key, format!("kind {}\nticket {}{}\n{}", kind, ID, ticket, rest), |p| {
+    write(&project, Some(ticket), key, format!("kind {}\nticket {}{}\n{}", kind, ID, ticket, rest), |p| {
         if runs && !p.now.runs(&who, &p.now.tickets[ticket], p.creator()) {
             return Err("only its reporter, its assignee, and the project's creator and managers may do that".to_string());
         }
@@ -823,13 +842,13 @@ fn start(name: String, members: Vec<String>) -> Value {
 #[export(name = "ntwk:tickets/rules.add")]
 fn add(project: String, key: String) -> Value {
     string(a_key(&key).and_then(|_| {
-        write(&project, signer(false), format!("kind add\nkey {}{}\n", ED25519, key), |p| if p.now.members.contains(&key) { Err("it's a member already".to_string()) } else { Ok(()) })
+        write(&project, None, signer(false), format!("kind add\nkey {}{}\n", ED25519, key), |p| if p.now.members.contains(&key) { Err("it's a member already".to_string()) } else { Ok(()) })
     }))
 }
 
 #[export(name = "ntwk:tickets/rules.remove")]
 fn remove(project: String, key: String) -> Value {
-    string(write(&project, signer(false), format!("kind remove\nkey {}{}\n", ED25519, key), |p| {
+    string(write(&project, None, signer(false), format!("kind remove\nkey {}{}\n", ED25519, key), |p| {
         if !p.now.members.contains(&key) {
             return Err("it isn't a member".to_string());
         }
@@ -844,7 +863,7 @@ fn remove(project: String, key: String) -> Value {
 fn manager(project: String, key: String) -> Value {
     let who = who_writes();
     string(a_key(&key).and_then(|_| {
-        write(&project, signer(false), format!("kind manager\nkey {}{}\n", ED25519, key), |p| {
+        write(&project, None, signer(false), format!("kind manager\nkey {}{}\n", ED25519, key), |p| {
             if p.creator() != who {
                 return Err("only the project's creator names its managers".to_string());
             }
@@ -859,7 +878,7 @@ fn open(project: String, title: String, body: String, parent: String, as_runner:
         let of = if parent.is_empty() { String::new() } else { format!("parent-ticket {}{}\n", ID, parent) };
         let owner = if as_runner { format!("owner {}{}\n", ED25519, my_key()) } else { String::new() };
         let title = one_line("a title", &title, MAX_LINE)?;
-        write(&project, signer(as_runner), format!("kind ticket\n{}{}title {}\nnonce {:016x}\n\n{}", of, owner, title, random_u64(), body.trim()), |p| {
+        write(&project, None, signer(as_runner), format!("kind ticket\n{}{}title {}\nnonce {:016x}\n\n{}", of, owner, title, random_u64(), body.trim()), |p| {
             if parent.is_empty() || p.now.tickets.contains_key(&parent) {
                 Ok(())
             } else {
