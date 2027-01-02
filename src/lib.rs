@@ -150,9 +150,12 @@ pub const UNLISTED: &str = "127.0.0.1:0";
 /// How often an unlisted core looks for others
 const LOOK: Duration = Duration::from_secs(1);
 
-/// How long nothing new must arrive for [`App::caught_up`], and the longest it waits for that
+/// How long nothing new must arrive for [`App::caught_up`] beside a peer that can't be asked, and how long it waits while
+/// nothing does
 const QUIET: Duration = Duration::from_millis(500);
 const PATIENCE: Duration = Duration::from_secs(5);
+/// The longest it waits, though more keeps coming: others may write without end, and it's half of a command's minute
+const LONGEST: Duration = Duration::from_secs(30);
 
 /// How many homes [`App::run_spare`] tries
 const SPARES: u32 = 1000;
@@ -369,7 +372,7 @@ impl App {
             _ => 0,
         };
         let whole = |w: &Value| Some((ticket(field(w, "ticket")?, &projects), items(field(w, "changes")?).iter().map(change).collect()));
-        Ok(News { core, now, tickets: field(&v, "tickets").map(|t| items(t).iter().filter_map(whole).collect()).unwrap_or_default(), others: strings(field(&v, "others")) })
+        Ok(News { core, now, tickets: field(&v, "tickets").map(|t| items(t).iter().filter_map(whole).collect()).unwrap_or_default() })
     }
 
     /// A ticket and its changes, as of one moment (none, if it isn't here)
@@ -468,40 +471,34 @@ impl App {
         runtime::call(&self.root, "ntwk:tickets/peers.add-peer", vec![s(address)]).await.map(|_| ())
     }
 
-    /// Whether this app has caught up with the others it's connected to (none, if it's connected to
-    /// none): each has shown its key, every project synced with it has arrived, and then nothing
-    /// more has for a while ([`QUIET`]). The protocol doesn't say when a project is in step, so
-    /// quiet is the best sign there is. Gives up on that after [`PATIENCE`], but not on a core that
-    /// has yet to show its key when there's no other: that may be the only one there is
+    /// Whether this app has caught up with the others it's connected to (none, if it's connected to none): it has every
+    /// event they had when this was called, as they say themselves (core/src/lib.rs, in_step), and its rules have read
+    /// them. An event that only this app's own store has may still be unread, as it syncs while it reads that.
+    /// False, if that isn't so and nothing has come for [`PATIENCE`], or after [`LONGEST`]; but it doesn't give up on a core that
+    /// has yet to show its key when there's no other: that may be the only one there is. One that has said what it syncs, and
+    /// shares nothing of that with this app, can't be asked: there, [`QUIET`] is the best sign there is
     pub async fn caught_up(&self) -> Result<Option<bool>, String> {
-        self.settled(QUIET, false).await
-    }
-
-    /// The same, with nothing more arriving for this long. With `leave_out`, a ntwk that's known to be no project isn't
-    /// waited for: a peer that has taken one up offers it for good. A command does wait, in vain, and then says that
-    /// it may be behind: it starts with its store still to be read, and half a second of quiet may be in the middle of
-    /// that (t-5abf6e93b13a). What stays up can take the time to be surer
-    async fn settled(&self, quiet: Duration, leave_out: bool) -> Result<Option<bool>, String> {
         let start = tokio::time::Instant::now();
         let (mut last, mut since) = (None, start);
+        let mut afresh = true;
         loop {
-            let peers = self.connected().await?;
-            if peers.is_empty() {
+            let (core, step) = self.call_one("in-step", vec![Value::Bool(afresh)]).await?;
+            afresh = false;
+            let n = |name: &str| match field(&step, name) {
+                Some(Value::U64(n)) => *n,
+                other => u32_of(other) as u64,
+            };
+            if n("peers") == 0 {
                 return Ok(None);
             }
-            let met: Vec<Peer> = peers.iter().filter(|p| !p.key.is_empty()).cloned().collect();
-            let (projects, news) = (self.projects().await?, self.changed(u64::MAX).await?);
-            let here = |id: &String| projects.iter().any(|p| p.here && p.id == *id) || (leave_out && news.others.contains(id));
-            let whole = met.len() == peers.len() && met.iter().all(|p| p.projects.iter().all(here));
-            let any = !met.is_empty();
-            let now = Some((met, projects, news.core, news.now));
+            let now = Some((core, ["peers", "met", "unasked", "events", "unread", "came"].map(n)));
             if now != last {
                 (last, since) = (now, tokio::time::Instant::now());
             }
-            if whole && since.elapsed() >= quiet {
+            if matches!(field(&step, "whole"), Some(Value::Bool(true))) && (n("unasked") == 0 || since.elapsed() >= QUIET) {
                 return Ok(Some(true));
             }
-            if any && start.elapsed() >= PATIENCE {
+            if n("met") > 0 && (since.elapsed() >= PATIENCE || start.elapsed() >= LONGEST) {
                 return Ok(Some(false));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -518,8 +515,6 @@ struct News {
     core: TheaterId,
     now: u64,
     tickets: Vec<(Ticket, Vec<Change>)>,
-    /// the ntwks it holds the genesis of that aren't projects
-    others: Vec<String>,
 }
 
 /// A ticket, but for what it goes by here: that depends on the others ([`names::name_tickets`])

@@ -76,8 +76,6 @@ record whole {
 record news {
     now: u64,
     tickets: list<whole>,
-    // the ntwks whose genesis is here, and isn't a project's
-    others: list<string>,
 }
 
 record stored-event {
@@ -93,6 +91,35 @@ record noted {
     // why the events it tells of couldn't be read, if so. They won't be told of again, so these rules
     // lack them until they're set up afresh
     failed: option<string>,
+}
+
+// what tells the core that it's in step with a peer (core/src/lib.rs, in_step)
+record heard {
+    // how many events these rules have, of every ntwk that syncs
+    events: u64,
+    // how many the node took from peers that these rules have yet to be told of
+    unread: u64,
+    // the starts of a scope's own id that it was listed under since this was last asked: a peer that was asked
+    // for it under one has answered
+    listed: list<string>,
+}
+
+// how far this has caught up with the nodes it's connected to
+record step {
+    // how many those are, also one it's still connecting to
+    peers: u32,
+    // the ones that have shown their key
+    met: u32,
+    // the ones of those that have said what they sync, and share nothing of it with this, so they can't be asked
+    unasked: u32,
+    // all the others have shown their key, this has all they had, and the rules have been told of all of it
+    whole: bool,
+    // as in heard: while either changes, more is coming
+    events: u64,
+    unread: u64,
+    // how often something came from the ones it isn't in step with yet. While that changes, they're at it: a peer
+    // that's sent a lot says as it goes that it has dealt with some of it, and only then answers
+    came: u64,
 }
 
 // ntwk-peers' (../ntwk/peers/peers.pact)
@@ -158,6 +185,8 @@ imports {
         join: func(project: string, via: string) -> result<_, string>,
         noted: func(message: list<u8>) -> noted,
         held: func(id: string) -> bool,
+        heard: func() -> heard,
+        begun: func(scopes: list<string>) -> list<string>,
         shared: func(key: string) -> list<string>,
     }
     ntwk:peers/connections {
@@ -204,6 +233,9 @@ exports {
     ntwk:tickets/core.join: func(project: string, via: string) -> result<_, string>,
     // whether a peer (with this key, or any if it's "") holds this event of a project: ask until so
     ntwk:tickets/core.reached: func(project: string, id: string, key: string) -> result<bool, string>,
+    // whether this has all that its peers have: ask until it's whole. `afresh`: what they have by now, and not
+    // by when it was last asked afresh
+    ntwk:tickets/core.in-step: func(afresh: bool) -> result<step, string>,
 
     // for its host: once, the node and where to listen for peers (answers my key); then peers
     ntwk:tickets/peers.setup: func(node: string, listen: string) -> result<string, string>,

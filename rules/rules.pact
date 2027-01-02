@@ -143,12 +143,10 @@ record whole {
 }
 
 // the tickets that something happened to after a moment, and the moment it's as of: a count of the times these
-// rules learned of events (but for the others, below), from 0 each time they're set up
+// rules learned of events, from 0 each time they're set up
 record news {
     now: u64,
     tickets: list<whole>,
-    // the ntwks whose genesis is here, and isn't a project's: nothing of them will ever count
-    others: list<string>,
 }
 
 // ntwk-sync's (../ntwk/sync/package/sync.pact)
@@ -216,6 +214,17 @@ record place {
 record waiting {
     id: string,
     parents: list<string>,
+}
+
+// what tells the core that it's in step with a peer (core/src/lib.rs, in_step)
+record heard {
+    // how many events these rules have, of every ntwk that syncs
+    events: u64,
+    // how many the node took from peers that these rules have yet to be told of
+    unread: u64,
+    // the starts of a scope's own id that it was listed under since this was last asked: a peer that was asked
+    // for it under one has answered
+    listed: list<string>,
 }
 
 // what a watch notification changed
@@ -320,6 +329,9 @@ exports {
     // Has a peer shown it holds this event? Asking makes these rules look out for that: a peer
     // shows it by listing the event under its whole id, as the core asks it to (core/src/lib.rs)
     ntwk:tickets/rules.held: func(id: string) -> bool,
+    ntwk:tickets/rules.heard: func() -> heard,
+    // of these scopes, the ones whose genesis is here
+    ntwk:tickets/rules.begun: func(scopes: list<string>) -> list<string>,
     // the projects synced with a peer that has this key
     ntwk:tickets/rules.shared: func(key: string) -> list<string>,
 

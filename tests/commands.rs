@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+mod peers;
+
 use ntwk_tickets::{App, Options, Signs};
 use serde_json::Value;
 
@@ -169,7 +171,7 @@ async fn with_no_other_node_nothing_is_written() {
     let (o, l) = tokio::join!(me.cmd(&["project", "new", "ghost"]), me.cmd(&["ls", "--json"]));
     assert_eq!(o.status.code(), Some(3), "{o:?}");
     assert!(err(&o).contains("no other node is up here") && err(&o).contains("nothing was written"), "{o:?}");
-    // a read answers with what was known, and its exit code says that it's only that
+    // a read answers with what is here, and its exit code says that it's only that
     assert_eq!((l.status.code(), out(&l).as_str()), (Some(3), "[]"), "{l:?}");
     assert!(err(&l).contains("no other node is up"), "{l:?}");
 
@@ -199,7 +201,25 @@ async fn with_no_other_node_nothing_is_written() {
     assert_eq!(stores.map(|d| events(&d.unwrap().path().join("node"))).max(), Some(2));
 }
 
-/// A node that's up syncs a project whose genesis never comes, so no command can catch up with it. Each does what
+/// The keeper may hold what's no project: a command doesn't wait for it to become one, or say that it's behind
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_catches_up_with_a_keeper_that_has_another_apps_ntwk() {
+    let w = World::new();
+    let me = w.me();
+    let mut store = peers::Store::new();
+    let fleet = store.event(None, &[], "kind fleet\n");
+    store.put(&w.at("other"), 1);
+    let opts = Options { home: w.at("other"), keys: w.at("me/keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: Some(w.at("peers/tickets")), signs: Signs::Me };
+    let other = App::run(opts).await.unwrap();
+    // it offers that, as a node does that took it up from another
+    other.join(fleet.trim_start_matches("sha256:"), other.key()).await.unwrap();
+    me.ok(&["project", "new", "ntwk"]).await;
+    let t = me.json(&["new", "ntwk", "x"]).await;
+    let o = me.cmd(&["show", text(&t["name"])]).await;
+    assert!(o.status.success() && err(&o).is_empty(), "{o:?}");
+}
+
+/// One of the nodes that are up stops answering, so no command can catch up with it. Each does what
 /// it can, and says that it hasn't
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_command_that_hasnt_caught_up_says_so() {
@@ -217,7 +237,9 @@ async fn a_command_that_hasnt_caught_up_says_so() {
     let o = me.cmd(&["show", name]).await;
     assert!(o.status.success() && !err(&o).contains(behind), "{o:?}");
 
-    other.join(&"ab".repeat(32), other.key()).await.unwrap();
+    // the same node again, through something that lets it show its key and then stops
+    let stops = peers::Between { holds: Some((400, Duration::MAX)), ..Default::default() };
+    std::fs::write(w.at("peers/tickets/stops"), peers::between(other.listen(), stops).await).unwrap();
     let (found, not) = tokio::join!(me.cmd(&["show", "--json", name]), me.cmd(&["show", "t-ffffffffffff"]));
     assert!(found.status.success() && err(&found).contains(behind), "{found:?}");
     assert_eq!(serde_json::from_str::<Value>(&out(&found)).unwrap()["id"], t.as_str());

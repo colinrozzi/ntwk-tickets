@@ -2,6 +2,7 @@
 //! syncing over loopback.
 
 mod accepts;
+mod peers;
 mod stalls;
 
 use std::path::Path;
@@ -543,10 +544,10 @@ const MANY: usize = 300;
 /// How many events come in the ntwk that's another app's
 const BUSY: usize = 9;
 
-/// A node of mine may offer a ntwk that's another app's, for good: a follower is in step without it, once its genesis says
-/// so. One whose genesis never comes may be a project, so there it isn't, and tells of nothing
+/// A node of mine may offer a ntwk that's another app's, and one whose genesis never comes: a follower is in step all the
+/// same, as what it asks is whether there's more to come
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_follower_waits_for_projects_and_for_nothing_else() {
+async fn a_follower_is_in_step_beside_ntwks_that_are_no_projects() {
     let (keys, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     // a fleet's genesis, in its node's store
     let who = SigningKey::from_bytes(&[7; 32]);
@@ -582,6 +583,7 @@ async fn a_follower_waits_for_projects_and_for_nothing_else() {
     let mut f = Follower::new(&b.core);
     assert_eq!(look(&mut f, true).await[0].0.id, t);
     assert!(b.core.connected().await.unwrap()[0].projects.contains(&fleet), "it's offered all the same");
+    assert_eq!(b.core.caught_up().await.unwrap(), Some(true), "nor does a command wait for it");
 
     // nor does it wait for that one to be quiet to tell of a ticket: here another event of it comes each second
     let mut feed = Vec::new();
@@ -612,13 +614,207 @@ async fn a_follower_waits_for_projects_and_for_nothing_else() {
     let last = b.home.path().join("node/events").join(&events[BUSY].0);
     until("the last of them", &b.core, || async { Ok(last.exists().then_some(())) }).await;
 
-    a.join(&"ab".repeat(32), a.key()).await.unwrap();
+    let nobodys = "ab".repeat(32);
+    a.join(&nobodys, a.key()).await.unwrap();
     let c = peer(keys.path()).await;
     c.core.add_peer(a.listen()).await.unwrap();
-    ticket(&c.core, &t, 0).await;
-    let mut f = Follower::new(&c.core);
-    for _ in 0..2 {
-        let l = f.look().await.unwrap();
-        assert!(!l.in_step && l.tickets.is_empty(), "{l:?}");
+    assert_eq!(look(&mut Follower::new(&c.core), true).await[0].0.id, t);
+    assert!(c.core.connected().await.unwrap()[0].projects.contains(&nobodys), "it's offered all the same");
+}
+
+/// Ask whether this has caught up, as soon as it's connected
+async fn caught_up(core: &App) -> bool {
+    for _ in 0..600 {
+        if let Some(up) = core.caught_up().await.unwrap() {
+            return up;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("never connected")
+}
+
+/// A project of this many tickets, in a node's store: its bare id, and the tickets' store
+fn tickets(n: usize) -> (String, peers::Store) {
+    tickets_of("ntwk", n)
+}
+
+fn tickets_of(name: &str, n: usize) -> (String, peers::Store) {
+    let mut store = peers::Store::new();
+    let project = store.event(None, &[], &format!("kind project\nname {name}\n"));
+    let mut last = project.clone();
+    for i in 0..n {
+        last = store.event(Some(&project), &[last], &format!("kind ticket\ntitle {i}\n"));
+    }
+    (project.trim_start_matches("sha256:").to_string(), store)
+}
+
+/// Two apps of mine, with the first so many events of this store: a keeper with all, and another. What `home` is for
+/// must outlive them
+async fn pair(keys: &Path, store: &peers::Store, has: usize) -> (Peer, Peer) {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    store.put(a.path(), store.len());
+    store.put(b.path(), has);
+    // one after the other, as the first makes the key
+    let first = App::run(options(a.path(), keys)).await.unwrap();
+    let second = App::run(options(b.path(), keys)).await.unwrap();
+    (Peer { core: first, home: a }, Peer { core: second, home: b })
+}
+
+/// It hasn't caught up while something's still on its way, however quiet it is: here the other's bytes stop for two
+/// seconds, in the middle
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quiet_is_not_taken_for_caught_up() {
+    let keys = tempfile::tempdir().unwrap();
+    let (_, store) = tickets(200);
+    let (a, b) = pair(keys.path(), &store, 0).await;
+    let how = peers::Between { holds: Some((40_000, Duration::from_secs(2))), ..Default::default() };
+    b.core.add_peer(&peers::between(a.core.listen(), how).await).await.unwrap();
+    assert!(caught_up(&b.core).await);
+    assert_eq!(b.core.tickets().await.unwrap().len(), 200);
+}
+
+/// Nor is an answer that's late taken for that to a later question, before which it still had to ask for something:
+/// here everything takes longer than it waits before it asks again
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_answer_is_not_taken_for_the_next() {
+    let keys = tempfile::tempdir().unwrap();
+    let (_, store) = tickets(200);
+    let (a, b) = pair(keys.path(), &store, 200).await;
+    // its own store first, so all that's missing is the last ticket
+    until("its store", &b.core, || async { Ok((b.core.tickets().await?.len() == 199).then_some(())) }).await;
+    let how = peers::Between { takes: Duration::from_millis(700), ..Default::default() };
+    b.core.add_peer(&peers::between(a.core.listen(), how).await).await.unwrap();
+    assert!(caught_up(&b.core).await);
+    assert_eq!(b.core.tickets().await.unwrap().len(), 200);
+}
+
+/// One that stops answering holds it up for five seconds, and no longer
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_stops_answering_is_not_caught_up_with() {
+    let keys = tempfile::tempdir().unwrap();
+    let (_, store) = tickets(200);
+    let (a, b) = pair(keys.path(), &store, 0).await;
+    let how = peers::Between { holds: Some((40_000, Duration::MAX)), ..Default::default() };
+    b.core.add_peer(&peers::between(a.core.listen(), how).await).await.unwrap();
+    let start = tokio::time::Instant::now();
+    assert!(!caught_up(&b.core).await);
+    assert!(start.elapsed() >= Duration::from_secs(5) && b.core.connected().await.unwrap()[0].key == a.core.key());
+    let there = b.core.tickets().await.unwrap().len();
+    assert!(there < 200, "{there}");
+}
+
+/// One that's still dealing with what this one sent it, for longer than that, hasn't stopped: it says so as it goes
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_is_busy_with_what_it_was_sent_is_waited_for() {
+    let (keys, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (_, store) = tickets(400);
+    store.put(home.path(), store.len());
+    let a = peer(keys.path()).await;
+    let b = App::run(options(home.path(), keys.path())).await.unwrap();
+    until("its store", &b, || async { Ok((b.tickets().await?.len() == 400).then_some(())) }).await;
+    let how = peers::Between { gets: Some(16 << 10), ..Default::default() };
+    b.add_peer(&peers::between(a.core.listen(), how).await).await.unwrap();
+    let start = tokio::time::Instant::now();
+    assert!(caught_up(&b).await);
+    assert!(start.elapsed() > Duration::from_secs(6), "it took {:?}", start.elapsed());
+}
+
+/// Others may go on writing, and faster than a question is answered: it has caught up with what there was. And beside one
+/// that doesn't answer, it doesn't wait for good because of that
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn others_that_go_on_writing_hold_up_nothing() {
+    let keys = tempfile::tempdir().unwrap();
+    let (_, store) = tickets(20);
+    let (a, b) = pair(keys.path(), &store, 0).await;
+    until("its store", &a.core, || async { Ok((a.core.tickets().await?.len() == 20).then_some(())) }).await;
+    let t = a.core.tickets().await.unwrap()[0].id.clone();
+    let p = a.core.start("busy", &[]).await.unwrap();
+    project(&a.core, &p, 1).await;
+    let busy = a.core.open(&p, "x", "").await.unwrap();
+    ticket(&a.core, &busy, 0).await;
+    let writing = async {
+        for n in 0.. {
+            a.core.comment(&busy, &n.to_string()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    };
+    let asking = async {
+        let slow = peers::Between { takes: Duration::from_millis(600), ..Default::default() };
+        b.core.add_peer(&peers::between(a.core.listen(), slow).await).await.unwrap();
+        assert!(caught_up(&b.core).await);
+        assert!(b.core.ticket(&t).await.unwrap().is_some());
+        let stops = peers::Between { holds: Some((400, Duration::MAX)), ..Default::default() };
+        b.core.add_peer(&peers::between(a.core.listen(), stops).await).await.unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(!caught_up(&b.core).await);
+        assert!((30..40).contains(&start.elapsed().as_secs()), "it took {:?}", start.elapsed());
+    };
+    tokio::select! { _ = writing => {}, _ = asking => {} }
+}
+
+/// One that has yet to read its store doesn't say that it has nothing: it's asked until it has
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_reads_its_store_late_is_waited_for() {
+    let (keys, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (project, store) = tickets(20);
+    store.put(home.path(), store.len());
+    let b = tempfile::tempdir().unwrap();
+    store.put(b.path(), 20);
+    let core = App::run(options(b.path(), keys.path())).await.unwrap();
+    core.add_peer(&peers::reads_late(keys.path(), &project, home.path(), Duration::from_secs(3)).await).await.unwrap();
+    assert!(caught_up(&core).await);
+    assert_eq!(core.tickets().await.unwrap().len(), 20);
+}
+
+/// A question isn't taken for an answer, so two that ask each other are both told
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_that_ask_each_other_both_catch_up() {
+    let keys = tempfile::tempdir().unwrap();
+    let (_, store) = tickets(200);
+    let (a, b) = pair(keys.path(), &store, 100).await;
+    for takes in [0, 200] {
+        let how = peers::Between { takes: Duration::from_millis(takes), ..Default::default() };
+        b.core.add_peer(&peers::between(a.core.listen(), how).await).await.unwrap();
+        for _ in 0..3 {
+            assert_eq!(tokio::join!(caught_up(&a.core), caught_up(&b.core)), (true, true));
+            assert_eq!(b.core.tickets().await.unwrap().len(), 200);
+        }
+    }
+}
+
+/// What its node took from the other isn't here until the rules have read it, which is after all the node had before:
+/// here another project, a long one. The other says at once that there's no more
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_the_rules_have_yet_to_read_has_not_come() {
+    let keys = tempfile::tempdir().unwrap();
+    let (home, others) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (project, short) = tickets_of("other", 5);
+    short.put(others.path(), short.len());
+    let mine = short.then(5, tickets(2000).1);
+    mine.put(home.path(), mine.len());
+    let b = App::run(options(home.path(), keys.path())).await.unwrap();
+    b.add_peer(&peers::reads_late(keys.path(), &project, others.path(), Duration::ZERO).await).await.unwrap();
+    assert!(caught_up(&b).await);
+    assert_eq!(b.tickets().await.unwrap().iter().filter(|t| t.project == "other").count(), 5);
+}
+
+/// A home with a long history connects while it still reads it, and so takes much of it from the other again. It has
+/// caught up only once its rules have read all that, with the one event that the other has more
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_home_that_still_reads_its_store_has_not_caught_up() {
+    let keys = tempfile::tempdir().unwrap();
+    let (_, store) = tickets(1000);
+    let (a, first) = pair(keys.path(), &store, 0).await;
+    until("the other's store", &a.core, || async { Ok((a.core.tickets().await?.len() == 1000).then_some(())) }).await;
+    drop(first);
+    for _ in 0..3 {
+        let home = tempfile::tempdir().unwrap();
+        store.put(home.path(), 1000);
+        let b = App::run(options(home.path(), keys.path())).await.unwrap();
+        b.add_peer(a.core.listen()).await.unwrap();
+        for _ in 0..3 {
+            assert!(caught_up(&b).await);
+            assert_eq!(b.tickets().await.unwrap().len(), 1000);
+        }
     }
 }
