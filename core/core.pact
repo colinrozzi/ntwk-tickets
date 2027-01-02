@@ -40,6 +40,11 @@ record ticket {
     assignee: string,
     // open, in-progress, done or closed
     status: string,
+    // the last of its plans, by id, or "" for none
+    plan: string,
+    // how that plan stands: approve, if any review of it says so; else what the last one says, changes or
+    // ask; or "" while there's none. So a newer plan isn't approved until a review of it says so
+    verdict: string,
     comments: u32,
     links: u32,
 }
@@ -48,10 +53,15 @@ record ticket {
 record change {
     id: string,
     author: string,
-    // status, assign, comment or link
+    // status, assign, comment, link, plan or plan-review
     kind: string,
-    // the status, the assignee's key, what was said, or what it links to
+    // the status, the assignee's key, what was said (also in a plan or a review), or what it links to
     text: string,
+    // a plan's: the repos it changes, by name
+    targets: list<string>,
+    // a plan-review's: the plan, by id, and approve, changes or ask. "" for any other
+    plan: string,
+    verdict: string,
     parents: list<string>,
     depth: u32,
 }
@@ -124,6 +134,8 @@ imports {
         assign: func(ticket: string, key: string) -> result<string, string>,
         comment: func(ticket: string, text: string, as-runner: bool) -> result<string, string>,
         link: func(ticket: string, ref: string, as-runner: bool) -> result<string, string>,
+        plan: func(ticket: string, targets: list<string>, text: string, as-runner: bool) -> result<string, string>,
+        review: func(ticket: string, plan: string, verdict: string, text: string, as-runner: bool) -> result<string, string>,
         join: func(project: string, via: string) -> result<_, string>,
         noted: func(message: list<u8>) -> noted,
         held: func(id: string) -> bool,
@@ -165,6 +177,8 @@ exports {
     ntwk:tickets/core.assign: func(ticket: string, key: string) -> result<string, string>,
     ntwk:tickets/core.comment: func(ticket: string, text: string, as-runner: bool) -> result<string, string>,
     ntwk:tickets/core.link: func(ticket: string, ref: string, as-runner: bool) -> result<string, string>,
+    ntwk:tickets/core.plan: func(ticket: string, targets: list<string>, text: string, as-runner: bool) -> result<string, string>,
+    ntwk:tickets/core.review: func(ticket: string, plan: string, verdict: string, text: string, as-runner: bool) -> result<string, string>,
     ntwk:tickets/core.join: func(project: string, via: string) -> result<_, string>,
     // whether a peer (with this key, or any if it's "") holds this event of a project: ask until so
     ntwk:tickets/core.reached: func(project: string, id: string, key: string) -> result<bool, string>,

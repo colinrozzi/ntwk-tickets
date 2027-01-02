@@ -35,11 +35,13 @@ ntwk-tickets ls --project ntwk --status open --json
 | `project join <project id> <key>` | a project someone added you to, through a member's key |
 | `new [--as runner] [--parent <ticket>] <project> <title> [body...]` | open a ticket, perhaps as part of another of the project |
 | `ls [--project <p>] [--status <s>] [--assignee <key\|me>] [--parent <ticket>]` | |
-| `show <ticket>` | with its parts, and all that happened to it: its comments, links, statuses and assignees |
+| `show <ticket>` | with its parts, how its plan stands, and all that happened to it: its comments, links, plans, reviews, statuses and assignees |
 | `status [--as runner] <ticket> <status>` | `open`, `in-progress`, `done` or `closed` |
 | `assign <ticket> <key\|me>` | |
 | `comment [--as runner] <ticket> <text...>` | as runner: signed by this machine's runner, for its agent (see Who signs) |
 | `link [--as runner] <ticket> <url-or-ref>` | a PR, a branch, an agent, another ticket |
+| `plan [--as runner] --target <repo>... <ticket> <text...>` | how to do it, and the repos that changes, by name (see Plans) |
+| `review [--as runner] <ticket> <plan> <verdict> [text...]` | `approve`, `changes` or `ask`, of the plan with that id or its start, which `show` has; only `approve` needs no text |
 | `merged [--project <p>] [<ticket>...]` | make the tickets whose PRs are merged `done` (see Done when it's merged) |
 | `keep` | stay up, for the others to sync with |
 
@@ -49,7 +51,7 @@ exits. A change prints the ticket or project as it is after it. Setting what's s
 
 - `--json` prints the answer as JSON (`show`: the ticket, with its `children` and `changes`), and `--timeout <seconds>`
   is how long to wait, 60 if not said. `--as coordinator` has the agent that coordinates the others sign,
-  not you (see Who signs). Options go before a body or a comment, which is taken as it is;
+  not you (see Who signs). Options go before a body, a comment, or the text of a plan or a review, which is taken as it is;
   `--` ends them.
 - Exit codes: 0 done; 1 it failed, and stderr says why; 2 asked wrongly; 3 no other node is up that has
   the project (for a new or joined one: that's yours), and nothing was written; 124 timed out, and stderr
@@ -75,6 +77,8 @@ and accept the ones that count:
 | `assign` | who runs the ticket | which ticket, and who: a member's key (a person's, or a runner's for its agents) |
 | `comment` | a member | which ticket, and text |
 | `link` | a member | which ticket, and a PR, a branch, an agent, another ticket |
+| `plan` | a member | which ticket, its targets (the repos it changes), and text |
+| `plan-review` | a member | which ticket, which plan of it, `approve`, `changes` or `ask`, and text or none |
 
 - **Who runs a ticket:** its reporter, its assignee, the project's creator and its managers. A runner is a
   member and none of those, unless a ticket is assigned to it. An `owner` is told, and may do no more for it.
@@ -89,7 +93,7 @@ and accept the ones that count:
   says whether it's a member. Events may arrive in any order: ntwk-causal has each wait for its parents.
 - **What counts is written too**, for whoever would read it without these rules: each node has, for each project,
   an accepting ntwk of its own, in its store beside the project. Its genesis names the project and the rules
-  (`tickets 1`), and each other event names one that counts and follows the accepts of what that follows. It's
+  (`tickets 2`), and each other event names one that counts and follows the accepts of what that follows. It's
   signed with the node's key, for which you vouch, and isn't synced: every node writes the same, but for its key.
   Each start writes what's missing, so a store from before this gets it by itself. A node whose key isn't there
   works as ever, and writes it once the key is back.
@@ -111,6 +115,42 @@ and accept the ones that count:
 
 The events' bodies are in [rules/rules.pact](rules/rules.pact).
 
+## Plans
+
+A ticket can say how it's to be done before anyone does it, and what someone made of that:
+
+```sh
+ntwk-tickets plan --as runner --target ntwk --target ntwk-chat t-3f9a2c "Close them in the syncer, ..."
+ntwk-tickets show t-3f9a2c                                        # plan 81d0e4c2a7b3 for ntwk, ntwk-chat: not reviewed yet
+ntwk-tickets review --as runner t-3f9a2c 81d0e4c2a7b3 changes "The chat has a timer of its own."
+ntwk-tickets review t-3f9a2c 81d0e4c2a7b3 approve
+```
+
+- **A ticket is approved if any review of its last plan says `approve`.** Nobody sets that: it's read off the
+  events, as `plan` (the last one's id) and `verdict` (`approve` if any review of it says so; else
+  what the last one says, `changes` or `ask`; or null while it has no review) in `--json`. A `changes` or `ask` doesn't take
+  an approval back, whether it comes before or after. Only a newer plan does: it isn't approved until a review of it says so. A review of an older plan is kept, and says nothing of the newer one, whenever it comes.
+- **Last** is by the order every node has (above): of two plans, or of a `changes` and an `ask`, whose authors hadn't seen each
+  other's, depth and then id decide. Which one wins means nothing, but it's the same one everywhere.
+- **A target is a repo's name,** `ntwk-tickets`: at most 64 letters, digits, `-`, `_` and `.`, and no `-` first, as `ntwk-agents
+  work` takes a name (of any length). It's not a path, a branch or a PR: a plan is read on every machine, and where a repo is differs between them.
+- **A review names its plan,** by its id, so it's never taken for one of a newer plan that came meanwhile. It counts
+  if the plan is of that ticket, and the review's author had seen it.
+- Any member may write either, also a review of their own plan: one runner signs for all its agents, so the rules
+  can't tell them apart. They're a record, not a lock. A ticket's status is as it was: `in-progress` while it's planned.
+
+### Nodes from before plans
+
+A node from before keeps plans and reviews and passes them on, but doesn't show them, and counts them once it's
+upgraded. Nothing has to be moved, and nodes can be upgraded in any order. Until all are:
+
+- an old and a new one may order two events differently whose authors hadn't seen each other's, such as two
+  statuses;
+- what reads `show --json` has to do without `plan`, `verdict` and `targets` from an old one.
+
+A home writes what counts by the new rules (`tickets 2`) at its first start, which takes a few seconds once if it holds a lot,
+and keeps what the old ones wrote.
+
 ## Who signs
 
 You sign as yourself, with `ntwk-me`. What an agent says on a ticket, its runner signs, with its own key,
@@ -122,6 +162,8 @@ ntwk-tickets link --as runner t-3f9a2c https://github.com/colinrozzi/ntwk/pull/1
 ntwk-tickets new --as runner --parent t-3f9a2c ntwk "The timer drifts" Seen while fixing this one.
 ntwk-tickets status --as runner t-3f9a2c done
 ```
+
+Plans and reviews too (see Plans).
 
 - The key is `$NTWK_KEYS/ntwk-runner.key`, on the runner's machine, where its agents are. With none there
   it's refused, rather than made.

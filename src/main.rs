@@ -43,10 +43,18 @@ const USAGE: &str = "usage: ntwk-tickets keep                  a node that stays
                                             a PR, a branch, an agent, another ticket. As runner:
                                             signed by this machine's runner, for its agent
                                             (a new ticket too, which says whose it is)
+         plan [--as runner] --target <repo>... <ticket> <text...>
+                                            how to do it, and the repos that changes, by name. A newer
+                                            plan takes the place of the last, and is yet to be reviewed
+         review [--as runner] <ticket> <plan> approve|changes|ask [text...]
+                                            of the plan with that id, or its start, which `show` has.
+                                            Only approve needs no text. One approve is
+                                            enough, and only a newer plan ends it
        each with [--as coordinator]: signed by the agent that coordinates the others for you, with
        a key of its own, made the first time (`me --as coordinator` prints it, to add it by). `me`
        as a member or assignee is you all the same
-       each with [--json] and [--timeout <seconds>] (60). Options go before a body or a comment
+       each with [--json] and [--timeout <seconds>] (60). Options go before a body, a
+       comment, a plan's text or a review's
        (`--` ends them). A ticket goes by t- and the start of its id; a project by its name or the
        start of its id; a member by the start of their key. Exits 0 when done, 1 if it failed, 2 if
        it was asked wrongly, 3 if no other node is up (nothing is written then), 124 if it timed out";

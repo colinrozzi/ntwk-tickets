@@ -64,6 +64,10 @@ fn rules_assign(ticket: String, key: String) -> Result<String, String>;
 fn rules_comment(ticket: String, text: String, as_runner: bool) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "link")]
 fn rules_link(ticket: String, to: String, as_runner: bool) -> Result<String, String>;
+#[import(module = "ntwk:tickets/rules", name = "plan")]
+fn rules_plan(ticket: String, targets: Vec<String>, text: String, as_runner: bool) -> Result<String, String>;
+#[import(module = "ntwk:tickets/rules", name = "review")]
+fn rules_review(ticket: String, plan: String, verdict: String, text: String, as_runner: bool) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "join")]
 fn rules_join(project: String, via: String) -> Result<(), String>;
 #[import(module = "ntwk:tickets/rules", name = "held")]
@@ -242,6 +246,16 @@ fn comment(ticket: String, text: String, as_runner: bool) -> Value {
 #[export(name = "ntwk:tickets/core.link")]
 fn link(ticket: String, to: String, as_runner: bool) -> Value {
     string(ready().and_then(|_| rules_link(ticket, to, as_runner)))
+}
+
+#[export(name = "ntwk:tickets/core.plan")]
+fn plan(ticket: String, targets: Vec<String>, text: String, as_runner: bool) -> Value {
+    string(ready().and_then(|_| rules_plan(ticket, targets, text, as_runner)))
+}
+
+#[export(name = "ntwk:tickets/core.review")]
+fn review(ticket: String, plan: String, verdict: String, text: String, as_runner: bool) -> Value {
+    string(ready().and_then(|_| rules_review(ticket, plan, verdict, text, as_runner)))
 }
 
 #[export(name = "ntwk:tickets/core.join")]

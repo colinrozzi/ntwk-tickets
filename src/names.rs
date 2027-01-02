@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::{Project, Ticket};
+use crate::{Change, Project, Ticket};
 
 /// The least of an id that names something, in hex characters
 pub const SHORTEST: usize = 6;
@@ -57,6 +57,12 @@ pub fn find_ticket<'a>(tickets: &'a [Ticket], name: &str) -> Result<&'a Ticket, 
     one("ticket", name, tickets.iter().filter(|t| t.id.starts_with(&start) || t.was.as_ref().is_some_and(|w| w.starts_with(&start))).collect(), |t| &t.name)
 }
 
+/// The plan this names, of those among a ticket's changes: its id, or the start of it
+pub fn find_plan<'a>(changes: &'a [Change], name: &str) -> Result<&'a Change, String> {
+    let start = name.to_ascii_lowercase();
+    one("plan", name, changes.iter().filter(|c| c.kind == "plan" && is_start(&start) && c.id.starts_with(&start)).collect(), |c| &c.id)
+}
+
 /// The project this names: its name, or the start of its id
 pub fn find_project<'a>(projects: &'a [Project], name: &str) -> Result<&'a Project, String> {
     let start = name.to_ascii_lowercase();
@@ -84,7 +90,7 @@ mod tests {
 
     fn ticket(start: &str) -> Ticket {
         let id = format!("{start:0<64}");
-        Ticket { name: String::new(), id, was: None, project: String::new(), project_id: String::new(), parent: None, owner: None, title: String::new(), body: String::new(), reporter: String::new(), assignee: None, status: String::new(), comments: 0, links: 0 }
+        Ticket { name: String::new(), id, was: None, project: String::new(), project_id: String::new(), parent: None, owner: None, title: String::new(), body: String::new(), reporter: String::new(), assignee: None, status: String::new(), plan: None, verdict: None, comments: 0, links: 0 }
     }
 
     fn project(name: &str, start: &str) -> Project {
@@ -118,6 +124,17 @@ mod tests {
         assert_eq!(find_ticket(&ts, "t-dd0000").unwrap().id, ts[2].id);
         assert_eq!(find_ticket(&ts, "t-3f9a2c2").unwrap().id, ts[1].id);
         assert!(find_ticket(&ts, "t-3f9a2c").unwrap_err().contains("more than one"));
+    }
+
+    #[test]
+    fn a_plan_goes_by_the_start_of_its_id_among_its_tickets_plans() {
+        let change = |kind: &str, start: &str| Change { id: format!("{start:0<64}"), author: String::new(), kind: kind.into(), text: String::new(), targets: vec![], plan: None, verdict: None, parents: vec![], depth: 0 };
+        let changes = [change("plan", "3f9a2c1"), change("comment", "3f9a2c2"), change("plan", "3f9a2c3"), change("comment", "bb")];
+        assert_eq!(find_plan(&changes, "3F9A2C1").unwrap().id, changes[0].id);
+        assert!(find_plan(&changes, "3f9a2c").unwrap_err().contains("more than one"));
+        for none in ["bb0000", "3f9a2c2", "3f9a", ""] {
+            assert!(find_plan(&changes, none).unwrap_err().contains("no plan"), "{none}");
+        }
     }
 
     #[test]

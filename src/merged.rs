@@ -100,7 +100,7 @@ mod tests {
     use super::*;
 
     fn change(kind: &str, text: &str) -> Change {
-        Change { id: String::new(), author: String::new(), kind: kind.into(), text: text.into(), parents: vec![], depth: 0 }
+        Change { id: String::new(), author: String::new(), kind: kind.into(), text: text.into(), targets: vec![], plan: None, verdict: None, parents: vec![], depth: 0 }
     }
 
     #[test]

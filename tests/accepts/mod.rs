@@ -24,12 +24,17 @@ pub fn stored(home: &Path) -> Vec<String> {
     std::fs::read_to_string(home.join("node/log")).unwrap_or_default().lines().map(|l| l.split(' ').next().unwrap().to_string()).collect()
 }
 
-/// A project's accepting ntwks in this home's store. There's one: a node has none of another's
+/// A project's accepting ntwk in this home's store, by the rules there are now
 pub fn accepts(home: &Path, project: &str) -> Accepts {
+    accepts_by(home, project, "tickets 2")
+}
+
+/// The same by these rules. There's one: a node has none of another's
+pub fn accepts_by(home: &Path, project: &str, rules: &str) -> Accepts {
     let files: Vec<Vec<u8>> = stored(home).iter().map(|id| std::fs::read(home.join("node/events").join(id)).unwrap()).collect();
     let events: Vec<_> = files.iter().map(|f| parse(&f[64..]).unwrap()).collect();
-    let of: Vec<_> = events.iter().filter(|e| accepting_of(e).is_some_and(|(input, _)| input == project)).collect();
-    assert_eq!(of.len(), 1, "one accepting ntwk of {project}");
+    let of: Vec<_> = events.iter().filter(|e| accepting_of(e).is_some_and(|(input, by)| input == project && by == rules)).collect();
+    assert_eq!(of.len(), 1, "one accepting ntwk of {project} by {rules}");
     let genesis = of[0];
     assert!(events.iter().any(|e| vouched(e).as_ref() == Some(&genesis.author)), "whose node it is, is said");
 
