@@ -143,7 +143,7 @@ record whole {
 }
 
 // the tickets that something happened to after a moment, and the moment it's as of: a count of the times these
-// rules learned of events, from 0 each time they're set up
+// rules learned of events (but for the others, below), from 0 each time they're set up
 record news {
     now: u64,
     tickets: list<whole>,

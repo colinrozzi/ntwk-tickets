@@ -361,8 +361,9 @@ impl App {
     /// The tickets that something happened to since a core answered `after`, each with its changes, as of one moment.
     /// Another core than the last time counts from 0 again, so what it answers then is to be asked from 0
     async fn changed(&self, after: u64) -> Result<News, String> {
-        let projects = self.projects().await?;
         let (core, v) = self.call_one("changed", vec![Value::U64(after)]).await?;
+        // after that: a project may arrive between the two, and a follower tells of a ticket once
+        let projects = self.projects().await?;
         let now = match field(&v, "now") {
             Some(Value::U64(n)) => *n,
             _ => 0,

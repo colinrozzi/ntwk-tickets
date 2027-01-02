@@ -500,6 +500,49 @@ async fn a_follower_is_told_of_every_ticket_and_of_what_changes() {
     assert_eq!(ids(&look(&mut f, true).await), [t, other].into(), "all of them again");
 }
 
+/// Events may come between any two questions to the core, here as its node reads its store: a ticket is told of with its
+/// project's name all the same, for it isn't told of again
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follower_has_the_project_of_each_ticket_while_they_come() {
+    let (keys, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let who = SigningKey::from_bytes(&[7; 32]);
+    let key = format!("ed25519:{}", who.verifying_key().as_bytes().iter().map(|x| format!("{x:02x}")).collect::<String>());
+    let node = home.path().join("node");
+    std::fs::create_dir_all(node.join("events")).unwrap();
+    let mut log = String::new();
+    let mut write = |ntwk: Option<&str>, parents: &[String], body: String| {
+        let text = ntwk_event::encode(ntwk, &key, parents, body.as_bytes()).unwrap();
+        let id = ntwk_event::id_of(&text);
+        std::fs::write(node.join("events").join(&id), [who.sign(ntwk_event::to_sign(&id).as_bytes()).to_bytes().as_slice(), &text].concat()).unwrap();
+        log += &format!("{id} {} {key} {}\n", ntwk.unwrap_or("-"), parents.first().map_or("-", |p| p));
+        id
+    };
+    for n in 0..MANY {
+        let project = write(None, &[], format!("kind project\nname p{n}\n"));
+        write(Some(&project), &[project.clone()], format!("kind ticket\ntitle {n}\n"));
+    }
+    std::fs::write(node.join("log"), log).unwrap();
+
+    let b = App::run(options(home.path(), keys.path())).await.unwrap();
+    let mut f = Follower::new(&b);
+    // it answers at once while no other node is up, so it asks all the while
+    while b.tickets().await.unwrap().len() < MANY {
+        for _ in 0..5 {
+            f.look().await.unwrap();
+        }
+    }
+    let a = peer(keys.path()).await;
+    b.add_peer(a.core.listen()).await.unwrap();
+    let all = look(&mut f, true).await;
+    let ids: Vec<&str> = all.iter().map(|(t, _)| t.project.as_str()).filter(|p| p.len() == 64).collect();
+    assert!(all.len() == MANY && ids.is_empty(), "{} of {}: {ids:?}", ids.len(), all.len());
+}
+
+const MANY: usize = 300;
+
+/// How many events come in the ntwk that's another app's
+const BUSY: usize = 9;
+
 /// A node of mine may offer a ntwk that's another app's, for good: a follower is in step without it, once its genesis says
 /// so. One whose genesis never comes may be a project, so there it isn't, and tells of nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -510,10 +553,22 @@ async fn a_follower_waits_for_projects_and_for_nothing_else() {
     let key = format!("ed25519:{}", who.verifying_key().as_bytes().iter().map(|x| format!("{x:02x}")).collect::<String>());
     let text = ntwk_event::encode(None, &key, &[], b"kind fleet\n").unwrap();
     let fleet = ntwk_event::id_of(&text);
-    let node = home.path().join("node");
-    std::fs::create_dir_all(node.join("events")).unwrap();
-    std::fs::write(node.join("events").join(&fleet), [who.sign(ntwk_event::to_sign(&fleet).as_bytes()).to_bytes().as_slice(), &text].concat()).unwrap();
-    std::fs::write(node.join("log"), format!("{fleet} - {key} -\n")).unwrap();
+    let mut events = vec![(fleet.clone(), format!("{fleet} - {key} -\n"), text)];
+    for n in 0..BUSY {
+        let after = events[n].0.clone();
+        let text = ntwk_event::encode(Some(&fleet), &key, &[after.clone()], format!("kind said\nn {n}\n").as_bytes()).unwrap();
+        let id = ntwk_event::id_of(&text);
+        events.push((id.clone(), format!("{id} {fleet} {key} {after}\n"), text));
+    }
+    let store = |home: &Path, events: &[(String, String, Vec<u8>)]| {
+        let node = home.join("node");
+        std::fs::create_dir_all(node.join("events")).unwrap();
+        for (id, _, text) in events {
+            std::fs::write(node.join("events").join(id), [who.sign(ntwk_event::to_sign(id).as_bytes()).to_bytes().as_slice(), text].concat()).unwrap();
+        }
+        std::fs::write(node.join("log"), events.iter().map(|e| e.1.as_str()).collect::<String>()).unwrap();
+    };
+    store(home.path(), &events[..1]);
 
     let a = App::run(options(home.path(), keys.path())).await.unwrap();
     let b = peer(keys.path()).await;
@@ -527,6 +582,35 @@ async fn a_follower_waits_for_projects_and_for_nothing_else() {
     let mut f = Follower::new(&b.core);
     assert_eq!(look(&mut f, true).await[0].0.id, t);
     assert!(b.core.connected().await.unwrap()[0].projects.contains(&fleet), "it's offered all the same");
+
+    // nor does it wait for that one to be quiet to tell of a ticket: here another event of it comes each second
+    let mut feed = Vec::new();
+    for n in 0..BUSY {
+        let home = tempfile::tempdir().unwrap();
+        store(home.path(), &events[..n + 2]);
+        feed.push((App::run(options(home.path(), keys.path())).await.unwrap(), home));
+    }
+    let feeding = async {
+        for (from, _) in &feed {
+            a.add_peer(from.listen()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    let telling = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        a.comment(&t, "while it's busy").await.unwrap();
+        loop {
+            let l = f.look().await.unwrap();
+            assert!(l.in_step, "it waits for the other one");
+            if let [(_, changes)] = &l.tickets[..] {
+                break assert_eq!(changes.len(), 1);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::join!(feeding, telling);
+    let last = b.home.path().join("node/events").join(&events[BUSY].0);
+    until("the last of them", &b.core, || async { Ok(last.exists().then_some(())) }).await;
 
     a.join(&"ab".repeat(32), a.key()).await.unwrap();
     let c = peer(keys.path()).await;

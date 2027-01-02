@@ -216,6 +216,11 @@ struct Project {
     taken: bool,
 }
 
+/// Whether this is a project's genesis, if it's a genesis
+fn begins(e: &Ev) -> bool {
+    e.kind == "project" && !e.get("name").is_empty()
+}
+
 impl Project {
     fn new(id: &str) -> Self {
         Project {
@@ -241,6 +246,11 @@ impl Project {
         self.genesis().is_some()
     }
 
+    /// Whether it's no project, by its genesis, which is here: nothing of it will ever count
+    fn is_other(&self) -> bool {
+        self.events.get(&self.id).is_some_and(|e| !begins(e))
+    }
+
     fn creator(&self) -> &str {
         self.genesis().map_or("", |g| &g.author)
     }
@@ -256,7 +266,7 @@ impl Project {
                 None => follows.extend(p.follows.iter().cloned()),
             }
         }
-        let counts = if e.id == self.id { e.kind == "project" && !e.get("name").is_empty() } else { self.here() && self.judge(e, &self.seen(&follows)) };
+        let counts = if e.id == self.id { begins(e) } else { self.here() && self.judge(e, &self.seen(&follows)) };
         let depth = follows.iter().filter_map(|f| self.events[f].depth).max().map_or(0, |d| d + 1);
         if counts {
             for f in &follows {
@@ -375,7 +385,7 @@ struct State {
     outputs: BTreeSet<String>,
     /// events of mine asked about, and whether a peer has shown it holds them
     asked: BTreeMap<String, bool>,
-    /// how many times these rules learned of events
+    /// how many times these rules learned of events, but for ntwks that are no project
     count: u64,
 }
 
@@ -782,7 +792,7 @@ fn changed(after: u64) -> Value {
     let (now, tickets, others) = if STATE.is_set() {
         STATE.with(|st| {
             let since = |p: &Project| p.touched.iter().filter(|(_, at)| **at > after).filter_map(|(id, _)| whole(p, id)).collect::<Vec<_>>();
-            let others = st.projects.values().filter(|p| !p.here() && p.events.contains_key(&p.id)).map(|p| p.id.clone()).collect();
+            let others = st.projects.values().filter(|p| p.is_other()).map(|p| p.id.clone()).collect();
             (st.count, st.projects.values().flat_map(since).collect(), others)
         })
     } else {
@@ -1024,12 +1034,15 @@ fn noted(msg: Vec<u8>) -> Value {
     for (project, evs) in of {
         let new = causal_take(project.clone(), list("given", evs.iter().map(given).collect()));
         let (changed, accepts) = STATE.with_mut(|st| {
-            st.count += 1;
             let p = st.projects.entry(project.clone()).or_insert_with(|| Project::new(&project));
             let before = (p.here(), p.now.members.clone());
             for ev in evs {
                 p.ids.insert(ev.id.clone());
                 p.events.entry(ev.id.clone()).or_insert(ev);
+            }
+            // another app's ntwk may be busy, and is nothing to wait for
+            if !p.is_other() {
+                st.count += 1;
             }
             let mut accepts = Vec::new();
             for place in items(&new) {
