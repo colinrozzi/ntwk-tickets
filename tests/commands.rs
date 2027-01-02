@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
+use ntwk_tickets::{App, Options, Signs};
 use serde_json::Value;
 
 struct World {
@@ -182,6 +183,39 @@ async fn with_no_other_node_nothing_is_written() {
     assert_eq!(o.status.code(), Some(3), "{o:?}");
     let stores = std::fs::read_dir(me.home().join("spare")).unwrap();
     assert_eq!(stores.map(|d| events(&d.unwrap().path().join("node"))).max(), Some(2));
+}
+
+/// A node that's up syncs a project whose genesis never comes, so no command can catch up with it. Each does what
+/// it can, and says that it hasn't
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_that_hasnt_caught_up_says_so() {
+    let w = World::new();
+    let me = w.me();
+    let opts = Options { home: w.at("other"), keys: w.at("me/keys"), sync: ntwk_syncer::free_address().unwrap(), peers_dir: Some(w.at("peers/tickets")), signs: Signs::Me };
+    let other = App::run(opts).await.unwrap();
+    let p = other.start("ntwk", &[]).await.unwrap();
+    while !other.projects().await.unwrap().iter().any(|x| x.here && x.id == p) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let t = other.open(&p, "x", "").await.unwrap();
+    let name = &t[..12];
+    let behind = "hasn't caught up";
+    let o = me.cmd(&["show", name]).await;
+    assert!(o.status.success() && !err(&o).contains(behind), "{o:?}");
+
+    other.join(&"ab".repeat(32), other.key()).await.unwrap();
+    let (found, not) = tokio::join!(me.cmd(&["show", "--json", name]), me.cmd(&["show", "t-ffffffffffff"]));
+    assert!(found.status.success() && err(&found).contains(behind), "{found:?}");
+    assert_eq!(serde_json::from_str::<Value>(&out(&found)).unwrap()["id"], t.as_str());
+    assert_eq!(not.status.code(), Some(1), "{not:?}");
+    let why = err(&not);
+    let last = why.lines().last().unwrap();
+    assert!(last.contains("no ticket") && last.contains(behind), "{not:?}");
+
+    // it's written all the same, and as ever not done until another node has it
+    let o = me.cmd(&["comment", name, "late"]).await;
+    assert!(o.status.success() && err(&o).contains(behind), "{o:?}");
+    assert!(other.changes(&t).await.unwrap().iter().any(|c| c.text == "late"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

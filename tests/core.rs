@@ -7,6 +7,7 @@ mod stalls;
 use std::path::Path;
 use std::time::Duration;
 
+use ntwk_host::theater::pack_bridge::{Value, ValueType};
 use ntwk_tickets::{App, Change, Options, Ticket};
 
 struct Peer {
@@ -271,6 +272,31 @@ async fn a_store_with_events_before_their_genesis_shows_every_ticket_whole() {
         assert_eq!(&ticket(&alone, &t.0.id, 2).await, t);
     }
     assert_eq!(alone.projects().await.unwrap(), a.core.projects().await.unwrap());
+}
+
+/// The node says there's more, and the core can't read it: it would go on without those events, and no one would
+/// know. So it ends, and the one that's started reads them all
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_core_that_cant_read_what_its_node_stored_is_started_again() {
+    let keys = tempfile::tempdir().unwrap();
+    let a = peer(keys.path()).await;
+    let p = a.core.start("ntwk", &[]).await.unwrap();
+    project(&a.core, &p, 1).await;
+    let t = a.core.open(&p, "x", "").await.unwrap();
+    let before = ticket(&a.core, &t, 0).await;
+
+    let (old, core) = a.core.core().await.unwrap();
+    let told = |message: &str| {
+        let bytes = message.bytes().map(Value::U8).collect();
+        ntwk_host::call(&core, "theater:simple/message-server-client.handle-send", vec![Value::List { elem_type: ValueType::U8, items: bytes }])
+    };
+    // not from its node: nothing to read
+    told("hello").await.unwrap();
+    assert_eq!(a.core.core().await.unwrap().0, old);
+    // a watch the node can't answer for
+    let _ = told("ntwk-stored w999").await;
+    until("another core", &a.core, || async { Ok(a.core.core().await.ok().filter(|(id, _)| *id != old)) }).await;
+    assert_eq!(ticket(&a.core, &t, 0).await, before);
 }
 
 /// The core stops: the root starts another, which rebuilds the tickets from the node, takes the

@@ -180,7 +180,13 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
     }
 
     now("catching up with the other nodes");
-    let alone = app.caught_up().await?.is_none();
+    let caught_up = app.caught_up().await?;
+    let (alone, behind) = (caught_up.is_none(), caught_up == Some(false));
+    if behind {
+        eprintln!("ntwk-tickets: {BEHIND}: this goes by what's here so far, which may be old");
+    }
+    // what isn't here may only not have come yet
+    let missing = |e: String| if behind { format!("{e} ({BEHIND}: it may not have come yet)") } else { e };
     if matches!(command, "projects" | "ls" | "show") {
         if alone {
             eprintln!("ntwk-tickets: no other node is up here: this is what was known last");
@@ -190,7 +196,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
             "ls" => ls(&app, args).await,
             _ => show(&app, words[0], args.json).await,
         };
-        return answered.map_err(Failed::from);
+        return answered.map_err(|e| missing(e).into());
     }
 
     // nothing is written until someone is there to take it: else it would wait in this home, and
@@ -240,7 +246,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
         }
         ("project", [change, name, k]) => {
             let projects = app.projects().await?;
-            let p = find_project(&projects, name)?;
+            let p = find_project(&projects, name).map_err(missing)?;
             others_up(&app, &p.id, &p.name).await?;
             let event = if *change == "add" {
                 let k = key(k, &me)?;
@@ -255,10 +261,10 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
         }
         ("new", [name, title, body @ ..]) => {
             let projects = app.projects().await?;
-            let p = find_project(&projects, name)?;
+            let p = find_project(&projects, name).map_err(missing)?;
             others_up(&app, &p.id, &p.name).await?;
             let tickets = app.tickets().await?;
-            let parent = args.parent.as_deref().map(|t| find_ticket(&tickets, t)).transpose()?;
+            let parent = args.parent.as_deref().map(|t| find_ticket(&tickets, t)).transpose().map_err(missing)?;
             if let Some(t) = parent.filter(|t| t.project_id != p.id) {
                 return Err(format!("{} is in {}, and a ticket's parent is in its own project", t.name, line(&t.project)).into());
             }
@@ -267,7 +273,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
         }
         (_, [name, rest @ ..]) => {
             let tickets = app.tickets().await?;
-            let t = find_ticket(&tickets, name)?;
+            let t = find_ticket(&tickets, name).map_err(missing)?;
             others_up(&app, &t.project_id, &t.project).await?;
             let said = rest.join(" ");
             let event = match command {
@@ -314,6 +320,9 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
 
 /// Why a command that has written something is still here
 const WRITTEN: &str = "it's written, but no other node has said it has it. It's kept here, and goes out with a later command";
+
+/// What's said of an answer, or a change, from a home that others may have more than
+const BEHIND: &str = "this home hasn't caught up with the other nodes";
 
 /// Wait until another node has an event of a project: one with this key, or any if none
 async fn reach(app: &App, project: &str, event: &str, whose: Option<&str>) -> Result<(), String> {

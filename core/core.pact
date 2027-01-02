@@ -76,6 +76,9 @@ record noted {
     events: list<stored-event>,
     // the sync policy changed (a project arrived, or its members changed): ntwk-sync should refresh
     policy: bool,
+    // why the events it tells of couldn't be read, if so. They won't be told of again, so these rules
+    // lack them until they're set up afresh
+    failed: option<string>,
 }
 
 // ntwk-peers' (../ntwk/peers/peers.pact)
@@ -113,6 +116,7 @@ imports {
     theater:simple/self {
         log: func(msg: string),
         self: func() -> string,
+        panic: func(reason: string) -> result<_, string>,
     }
     theater:simple/message-server-host {
         register: func() -> result<_, string>,
