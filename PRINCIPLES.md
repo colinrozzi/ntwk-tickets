@@ -103,6 +103,17 @@ each start.
 *That the rules accept: decided 2026-12-26 and 2026-12-27 (ticket t-e2fef8f8197b). That every node writes it, and
 none syncs it: decided in building, ticket t-adc6a01ef41f.*
 
+## What a node may lack, it says
+
+An answer from a node that's behind looks like any other, and "no ticket" from one is wrong in a way no one can see.
+
+**So:** a command that hasn't caught up still answers, and writes, but says so on stderr, and beside a name it can't
+find. It isn't refused: the rules judge an event by what its author had seen, and it's only done once another node has
+it. Refusing would let one project that never arrives stop every write. A warning too many is
+better than an old answer that looks new. And a core that can't read what its node stored ends, and is started again, rather than go on without it.
+
+*Decided in building, ticket t-5abf6e93b13a, by its plan and that plan's review.*
+
 ## A package's name is resolved where the spawner is
 
 Never in a table of the host's. The runtime is given bytes.

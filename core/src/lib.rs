@@ -29,6 +29,8 @@ pack_types!(file = "core.pact");
 fn log(msg: String);
 #[import(module = "theater:simple/self", name = "self")]
 fn self_id() -> String;
+#[import(module = "theater:simple/self", name = "panic")]
+fn die(reason: String) -> Result<(), String>;
 
 #[import(module = "theater:simple/message-server-host", name = "register")]
 fn register() -> Result<(), String>;
@@ -430,6 +432,14 @@ fn handle_send(message: Vec<u8>) -> Value {
         return unit(Ok(()));
     }
     let noted = rules_noted(message);
+    if let Some(Value::Option { value: Some(why), .. }) = field(&noted, "failed") {
+        // going on would be without those events, and no one would know. The one the root starts next reads
+        // them all again
+        let why = format!("couldn't read what the node stored: {}", text(Some(why)));
+        log(format!("tickets-core: {}", why));
+        let _ = die(why.clone());
+        return unit(Err(why));
+    }
     let policy = matches!(field(&noted, "policy"), Some(Value::Bool(true)));
     if policy {
         peers_refresh();
