@@ -6,9 +6,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::io::Write;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use ntwk_tickets::follow::{Follower, Look, EVERY};
 use ntwk_tickets::names::{find_key, find_plan, find_project, find_ticket, Unfound};
 use ntwk_tickets::{is_repo, App, Change, Options, Project, Signs, Ticket, MAX_REPO, STATUSES, UNLISTED, VERDICTS};
 
@@ -41,6 +43,8 @@ struct Args {
     signs: Signs,
     /// project add: to every project
     all: bool,
+    /// show: every ticket, and each again when it changes
+    follow: bool,
     /// the command's arguments
     words: Vec<String>,
 }
@@ -55,7 +59,8 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
         "review" => 3,
         _ => usize::MAX,
     };
-    let mut a = Args { json: false, timeout: DEFAULT_TIMEOUT, project: None, status: None, assignee: None, parent: None, targets: Vec::new(), signs: Signs::Me, all: false, words: Vec::new() };
+    let mut a = Args { json: false, timeout: DEFAULT_TIMEOUT, project: None, status: None, assignee: None, parent: None, targets: Vec::new(), signs: Signs::Me, all: false, follow: false, words: Vec::new() };
+    let mut timed = false;
     let mut it = args.iter();
     let mut options = true;
     while let Some(&arg) = it.next() {
@@ -74,6 +79,7 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             "--parent" if matches!(command, "ls" | "new") => a.parent = Some(value()?),
             "--target" if command == "plan" => a.targets.push(value()?),
             "--all" if command == "project" => a.all = true,
+            "--follow" if command == "show" => a.follow = true,
             "--as" => match value()?.as_str() {
                 "coordinator" => a.signs = Signs::Coordinator,
                 // what an agent says, links and opens, and how the ticket it was given stands. Whose it is stays a person's to set
@@ -83,13 +89,21 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
             },
             "--timeout" => {
                 let v = value()?;
+                timed = true;
                 a.timeout = v.parse().ok().filter(|n| *n > 0).map(Duration::from_secs).ok_or(format!("--timeout is a number of seconds, not {v}"))?;
             }
             _ => return Err(format!("{command} has no option {arg}")),
         }
     }
     let words: Vec<&str> = a.words.iter().map(|w| w.as_str()).collect();
+    if a.follow && !a.json {
+        return Err("--follow is for a program to read: it wants --json".to_string());
+    }
+    if a.follow && timed {
+        return Err("--follow goes on until it's stopped, so it has no --timeout".to_string());
+    }
     let right = match (command, words.as_slice()) {
+        ("show", _) if a.follow => words.is_empty(),
         ("merged", _) | ("me" | "projects" | "ls", []) | ("show", [_]) | ("status" | "assign" | "link", [_, _]) => true,
         ("project", ["add", _]) => a.all,
         ("project", _) if a.all => false,
@@ -152,6 +166,15 @@ pub async fn main(command: &str, args: &[&str]) -> ExitCode {
             return ExitCode::from(MISUSED);
         }
     };
+    if args.follow {
+        return match follow(&args).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("ntwk-tickets: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let waiting = RefCell::new("starting up".to_string());
     let lacks = Cell::new(None);
     let done = tokio::time::timeout(args.timeout, run(command, &args, &waiting, &lacks)).await;
@@ -186,11 +209,16 @@ enum Answer {
     Ticket(String),
 }
 
-/// `waiting`: what it's at; `lacks`: why this home may not have all that the others do, if so ([`BEHIND`] or [`LONE`])
-async fn run(command: &str, args: &Args, waiting: &RefCell<String>, lacks: &Cell<Option<&'static str>>) -> Result<(), Failed> {
+/// An app of this command's own, in a home no other process is using
+async fn start(args: &Args) -> Result<App, String> {
     let mut opts = Options::new(home().join("cli"), UNLISTED.to_string());
     opts.signs = args.signs;
-    let app = App::run_spare(opts, false, &home().join("spare"), false).await?;
+    App::run_spare(opts, false, &home().join("spare"), false).await
+}
+
+/// `waiting`: what it's at; `lacks`: why this home may not have all that the others do, if so ([`BEHIND`] or [`LONE`])
+async fn run(command: &str, args: &Args, waiting: &RefCell<String>, lacks: &Cell<Option<&'static str>>) -> Result<(), Failed> {
+    let app = start(args).await?;
     let now = |what: &str| *waiting.borrow_mut() = what.to_string();
     let words: Vec<&str> = args.words.iter().map(|w| w.as_str()).collect();
     if command == "me" {
@@ -335,6 +363,60 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>, lacks: &Cell
         }
     }
     Ok(())
+}
+
+/// How often `show --follow` says whether it's in step, if that stays the same
+const STEP: Duration = Duration::from_secs(30);
+/// How many times in a row it may be unable to look: its core is started again, if that ended
+const MISSES: u32 = 5;
+
+/// What's printed of a ticket that's followed. Its parts aren't: each is a ticket, told of by itself
+#[derive(serde::Serialize)]
+struct Followed<'a> {
+    #[serde(flatten)]
+    ticket: &'a Ticket,
+    changes: &'a [Change],
+}
+
+/// `show --follow`: until it's stopped, or whoever reads it is gone
+async fn follow(args: &Args) -> Result<(), String> {
+    let app = start(args).await?;
+    let mut follower = Follower::new(&app);
+    // whether it was in step when that was last said, and when
+    let mut said: Option<(bool, tokio::time::Instant)> = None;
+    let mut misses = 0;
+    loop {
+        let look = match follower.look().await {
+            Ok(look) => {
+                misses = 0;
+                look
+            }
+            Err(e) if misses == MISSES => return Err(e),
+            Err(_) => {
+                misses += 1;
+                Look::default()
+            }
+        };
+        let mut lines = Vec::new();
+        for (ticket, changes) in &look.tickets {
+            lines.push(serde_json::to_string(&Followed { ticket, changes }).map_err(|e| e.to_string())?);
+        }
+        // after the tickets: once it's said to be in step, they've all been told
+        if said.is_none_or(|(was, at)| was != look.in_step || at.elapsed() >= STEP) {
+            lines.push(format!("{{\"in_step\":{}}}", look.in_step));
+            said = Some((look.in_step, tokio::time::Instant::now()));
+        }
+        if !tell(&lines) {
+            return Ok(());
+        }
+        tokio::time::sleep(EVERY).await;
+    }
+}
+
+/// Print these, and answer whether anyone is there to read them
+fn tell(lines: &[String]) -> bool {
+    let mut out = std::io::stdout().lock();
+    lines.iter().try_for_each(|l| writeln!(out, "{l}")).and_then(|_| out.flush()).is_ok()
 }
 
 /// Why a command that has written something is still here
@@ -634,6 +716,7 @@ mod tests {
             assert_eq!(parse(command, &all).unwrap().signs, Signs::Coordinator, "{command}");
         }
         assert!(parse("project", &["add", "--all", "k"]).unwrap().all);
+        assert!(parse("show", &["--follow", "--json"]).unwrap().follow);
         assert_eq!(parse("new", &["--parent", "t-123456", "p", "title"]).unwrap().parent.as_deref(), Some("t-123456"));
     }
 
@@ -662,6 +745,10 @@ mod tests {
             ("project", vec!["remove", "--all", "k"]),
             ("comment", vec!["--as", "me", "t-123456", "hi"]),
             ("show", vec!["--parent", "t-123456", "t-654321"]),
+            ("show", vec!["--follow"]),
+            ("show", vec!["--follow", "--json", "t-123456"]),
+            ("show", vec!["--follow", "--json", "--timeout", "5"]),
+            ("ls", vec!["--follow", "--json"]),
             ("plan", vec!["t-123456", "do it"]),
             ("plan", vec!["--target", "a", "t-123456"]),
             ("plan", vec!["--target", "~/work/a", "t-123456", "do it"]),

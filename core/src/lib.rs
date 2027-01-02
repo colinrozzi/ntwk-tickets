@@ -48,6 +48,8 @@ fn rules_projects() -> Value;
 fn rules_tickets() -> Value;
 #[import(module = "ntwk:tickets/rules", name = "changes")]
 fn rules_changes(ticket: String) -> Value;
+#[import(module = "ntwk:tickets/rules", name = "changed")]
+fn rules_changed(after: u64) -> Value;
 #[import(module = "ntwk:tickets/rules", name = "start")]
 fn rules_start(name: String, members: Vec<String>) -> Result<String, String>;
 #[import(module = "ntwk:tickets/rules", name = "add")]
@@ -203,6 +205,11 @@ fn changes(ticket: String) -> Value {
         Ok(()) => rules_changes(ticket),
         Err(e) => listed_err(e, "change"),
     }
+}
+
+#[export(name = "ntwk:tickets/core.changed")]
+fn changed(after: u64) -> Value {
+    answer(ready().map(|_| rules_changed(after)), ValueType::Record("news".to_string()))
 }
 
 #[export(name = "ntwk:tickets/core.start")]

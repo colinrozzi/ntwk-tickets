@@ -124,3 +124,18 @@ has built in by name, stays only until a keeper resolves `pack:` names itself.
 
 *Colin, 2026-12-28 (ticket t-ba9a91b67b52). That the app keeps the bytes, and doesn't ask for them again: decided in
 building, there: what it started with may no longer be there to ask, and a restart shouldn't change what runs.*
+
+## Whoever follows tickets is told how they stand, not what happened
+
+`show --follow` prints each ticket whole, and whole again when it changes. It doesn't print events, and has no cursor.
+
+**Why:** who acts on a ticket decides from all of it. Given events, it would have to ask for the ticket each time, with a command that
+may be behind, or work out what the rules already have. And an order to go on from would be this node's own, by arrival. This way
+starting and going on are one path, and nothing is lost when either side starts again.
+
+**So:** it says nothing of tickets until it's in step, and then says that. For that it doesn't wait for a ntwk whose genesis is here
+and isn't a project's: nodes of mine offer some for good, and it would never be in step. A command still counts those as missing, and
+warns: it starts with its store unread, and leaving them out gave old answers with no warning (ticket t-5abf6e93b13a).
+
+*State and not events, and telling nothing until it's in step: ticket t-9bc5676c3ea8, by its plan and that plan's review. Which ntwks
+it waits for, and two seconds of quiet where a command has half a second: decided in building, there.*

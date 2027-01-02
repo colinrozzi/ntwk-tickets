@@ -4,6 +4,7 @@
 //! app's node and tickets core as its children. The commands and the tests are this host: they call
 //! the core through [`App`].
 
+pub mod follow;
 pub mod migrate;
 pub mod names;
 pub mod runtime;
@@ -291,11 +292,17 @@ impl App {
 
     async fn call(&self, f: &str, args: Vec<Value>) -> Result<Value, String> {
         // the root answers, and has no core, or the core it says has ended since
-        let (_, core) = self.core().await.map_err(|e| ended(&self.home, &e))?;
-        runtime::ask(&core, &format!("ntwk:tickets/core.{f}"), args).await.map_err(|e| match e {
+        self.call_one(f, args).await.map(|(_, v)| v)
+    }
+
+    /// The same, with which core it was that answered
+    async fn call_one(&self, f: &str, args: Vec<Value>) -> Result<(TheaterId, Value), String> {
+        let (id, core) = self.core().await.map_err(|e| ended(&self.home, &e))?;
+        let answered = runtime::ask(&core, &format!("ntwk:tickets/core.{f}"), args).await.map_err(|e| match e {
             Uncalled::Refused(e) => e,
             Uncalled::Ended(e) => ended(&self.home, &e),
-        })
+        })?;
+        Ok((id, answered))
     }
 
     /// My key: how my nodes know each other, and who I write as (but see [`App::writer`])
@@ -340,30 +347,7 @@ impl App {
     pub async fn tickets(&self) -> Result<Vec<Ticket>, String> {
         let projects = self.projects().await?;
         let v = self.call("tickets", vec![]).await?;
-        let mut tickets: Vec<Ticket> = items(&v)
-            .iter()
-            .map(|t| {
-                let project_id = string(field(t, "project"));
-                Ticket {
-                    name: String::new(),
-                    id: string(field(t, "id")),
-                    was: Some(string(field(t, "was"))).filter(|w| !w.is_empty()),
-                    project: projects.iter().find(|p| p.id == project_id).map(|p| p.name.clone()).unwrap_or_else(|| project_id.clone()),
-                    project_id,
-                    parent: Some(string(field(t, "parent"))).filter(|p| !p.is_empty()),
-                    title: string(field(t, "title")),
-                    body: string(field(t, "body")),
-                    reporter: string(field(t, "reporter")),
-                    owner: Some(string(field(t, "owner"))).filter(|o| !o.is_empty()),
-                    assignee: Some(string(field(t, "assignee"))).filter(|a| !a.is_empty()),
-                    status: string(field(t, "status")),
-                    plan: Some(string(field(t, "plan"))).filter(|p| !p.is_empty()),
-                    verdict: Some(string(field(t, "verdict"))).filter(|v| !v.is_empty()),
-                    comments: u32_of(field(t, "comments")),
-                    links: u32_of(field(t, "links")),
-                }
-            })
-            .collect();
+        let mut tickets: Vec<Ticket> = items(&v).iter().map(|t| ticket(t, &projects)).collect();
         names::name_tickets(&mut tickets);
         Ok(tickets)
     }
@@ -371,20 +355,20 @@ impl App {
     /// A ticket's changes, in order
     pub async fn changes(&self, ticket: &str) -> Result<Vec<Change>, String> {
         let v = self.call("changes", vec![s(ticket)]).await?;
-        Ok(items(&v)
-            .iter()
-            .map(|c| Change {
-                id: string(field(c, "id")),
-                author: string(field(c, "author")),
-                kind: string(field(c, "kind")),
-                text: string(field(c, "text")),
-                targets: strings(field(c, "targets")),
-                plan: Some(string(field(c, "plan"))).filter(|p| !p.is_empty()),
-                verdict: Some(string(field(c, "verdict"))).filter(|v| !v.is_empty()),
-                parents: strings(field(c, "parents")),
-                depth: u32_of(field(c, "depth")),
-            })
-            .collect())
+        Ok(items(&v).iter().map(change).collect())
+    }
+
+    /// The tickets that something happened to since a core answered `after`, each with its changes, as of one moment.
+    /// Another core than the last time counts from 0 again, so what it answers then is to be asked from 0
+    async fn changed(&self, after: u64) -> Result<News, String> {
+        let projects = self.projects().await?;
+        let (core, v) = self.call_one("changed", vec![Value::U64(after)]).await?;
+        let now = match field(&v, "now") {
+            Some(Value::U64(n)) => *n,
+            _ => 0,
+        };
+        let whole = |w: &Value| Some((ticket(field(w, "ticket")?, &projects), items(field(w, "changes")?).iter().map(change).collect()));
+        Ok(News { core, now, tickets: field(&v, "tickets").map(|t| items(t).iter().filter_map(whole).collect()).unwrap_or_default(), others: strings(field(&v, "others")) })
     }
 
     /// A ticket and its changes, as of one moment (none, if it isn't here)
@@ -489,6 +473,14 @@ impl App {
     /// quiet is the best sign there is. Gives up on that after [`PATIENCE`], but not on a core that
     /// has yet to show its key when there's no other: that may be the only one there is
     pub async fn caught_up(&self) -> Result<Option<bool>, String> {
+        self.settled(QUIET, false).await
+    }
+
+    /// The same, with nothing more arriving for this long. With `leave_out`, a ntwk that's known to be no project isn't
+    /// waited for: a peer that has taken one up offers it for good. A command does wait, in vain, and then says that
+    /// it may be behind: it starts with its store still to be read, and half a second of quiet may be in the middle of
+    /// that (t-5abf6e93b13a). What stays up can take the time to be surer
+    async fn settled(&self, quiet: Duration, leave_out: bool) -> Result<Option<bool>, String> {
         let start = tokio::time::Instant::now();
         let (mut last, mut since) = (None, start);
         loop {
@@ -497,15 +489,15 @@ impl App {
                 return Ok(None);
             }
             let met: Vec<Peer> = peers.iter().filter(|p| !p.key.is_empty()).cloned().collect();
-            let projects = self.projects().await?;
-            let here = |id: &String| projects.iter().any(|p| p.here && p.id == *id);
+            let (projects, news) = (self.projects().await?, self.changed(u64::MAX).await?);
+            let here = |id: &String| projects.iter().any(|p| p.here && p.id == *id) || (leave_out && news.others.contains(id));
             let whole = met.len() == peers.len() && met.iter().all(|p| p.projects.iter().all(here));
             let any = !met.is_empty();
-            let now = Some((met, projects, self.tickets().await?));
+            let now = Some((met, projects, news.core, news.now));
             if now != last {
                 (last, since) = (now, tokio::time::Instant::now());
             }
-            if whole && since.elapsed() >= QUIET {
+            if whole && since.elapsed() >= quiet {
                 return Ok(Some(true));
             }
             if any && start.elapsed() >= PATIENCE {
@@ -517,6 +509,52 @@ impl App {
 
     pub async fn status(&self) -> Result<String, String> {
         runtime::call(&self.root, "ntwk:tickets/peers.status", vec![]).await.map(text)
+    }
+}
+
+/// What a core has learned of tickets
+struct News {
+    core: TheaterId,
+    now: u64,
+    tickets: Vec<(Ticket, Vec<Change>)>,
+    /// the ntwks it holds the genesis of that aren't projects
+    others: Vec<String>,
+}
+
+/// A ticket, but for what it goes by here: that depends on the others ([`names::name_tickets`])
+fn ticket(t: &Value, projects: &[Project]) -> Ticket {
+    let project_id = string(field(t, "project"));
+    Ticket {
+        name: String::new(),
+        id: string(field(t, "id")),
+        was: Some(string(field(t, "was"))).filter(|w| !w.is_empty()),
+        project: projects.iter().find(|p| p.id == project_id).map(|p| p.name.clone()).unwrap_or_else(|| project_id.clone()),
+        project_id,
+        parent: Some(string(field(t, "parent"))).filter(|p| !p.is_empty()),
+        title: string(field(t, "title")),
+        body: string(field(t, "body")),
+        reporter: string(field(t, "reporter")),
+        owner: Some(string(field(t, "owner"))).filter(|o| !o.is_empty()),
+        assignee: Some(string(field(t, "assignee"))).filter(|a| !a.is_empty()),
+        status: string(field(t, "status")),
+        plan: Some(string(field(t, "plan"))).filter(|p| !p.is_empty()),
+        verdict: Some(string(field(t, "verdict"))).filter(|v| !v.is_empty()),
+        comments: u32_of(field(t, "comments")),
+        links: u32_of(field(t, "links")),
+    }
+}
+
+fn change(c: &Value) -> Change {
+    Change {
+        id: string(field(c, "id")),
+        author: string(field(c, "author")),
+        kind: string(field(c, "kind")),
+        text: string(field(c, "text")),
+        targets: strings(field(c, "targets")),
+        plan: Some(string(field(c, "plan"))).filter(|p| !p.is_empty()),
+        verdict: Some(string(field(c, "verdict"))).filter(|v| !v.is_empty()),
+        parents: strings(field(c, "parents")),
+        depth: u32_of(field(c, "depth")),
     }
 }
 

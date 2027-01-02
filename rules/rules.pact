@@ -136,6 +136,21 @@ record change {
     depth: u32,
 }
 
+// a ticket and its changes, as of one moment
+record whole {
+    ticket: ticket,
+    changes: list<change>,
+}
+
+// the tickets that something happened to after a moment, and the moment it's as of: a count of the times these
+// rules learned of events, from 0 each time they're set up
+record news {
+    now: u64,
+    tickets: list<whole>,
+    // the ntwks whose genesis is here, and isn't a project's: nothing of them will ever count
+    others: list<string>,
+}
+
 // ntwk-sync's (../ntwk/sync/package/sync.pact)
 record stored-event {
     id: string,
@@ -275,6 +290,8 @@ exports {
     ntwk:tickets/rules.tickets: func() -> list<ticket>,
     // a ticket's changes, in order
     ntwk:tickets/rules.changes: func(ticket: string) -> result<list<change>, string>,
+    // all of them, after 0. Ask again with the `now` it answers, of these rules as they were set up then
+    ntwk:tickets/rules.changed: func(after: u64) -> news,
 
     // Each writes an event and answers its id. Projects and tickets are named by their whole ids
     ntwk:tickets/rules.start: func(name: string, members: list<string>) -> result<string, string>,
