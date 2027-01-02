@@ -21,7 +21,7 @@ pub const COMMANDS: [&str; 13] = ["me", "projects", "project", "new", "ls", "sho
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Asked wrongly; no other node is up, so nothing was written, or what was read is only what was known last;
+/// Asked wrongly; no other node is up, so nothing was written, or what was read is only what this home had read so far;
 /// timed out (as timeout(1) says it)
 pub const MISUSED: u8 = 2;
 const ALONE: u8 = 3;
@@ -235,7 +235,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>, lacks: &Cell
     if matches!(command, "projects" | "ls" | "show") {
         if alone {
             lacks.set(Some(LONE));
-            eprintln!("ntwk-tickets: {LONE}: this is what was known last");
+            eprintln!("ntwk-tickets: {LONE}: this is what this home had read so far, which may not be all it has");
         }
         return match command {
             "projects" => projects(&app, args.json).await.map_err(Failed::from),

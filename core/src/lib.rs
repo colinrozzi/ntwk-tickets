@@ -14,6 +14,7 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -76,6 +77,10 @@ fn rules_review(ticket: String, plan: String, verdict: String, text: String, as_
 fn rules_join(project: String, via: String) -> Result<(), String>;
 #[import(module = "ntwk:tickets/rules", name = "held")]
 fn rules_held(id: String) -> bool;
+#[import(module = "ntwk:tickets/rules", name = "heard")]
+fn rules_heard() -> Value;
+#[import(module = "ntwk:tickets/rules", name = "begun")]
+fn rules_begun(scopes: Vec<String>) -> Vec<String>;
 #[import(module = "ntwk:tickets/rules", name = "shared")]
 fn rules_shared(key: String) -> Vec<String>;
 #[import(module = "ntwk:tickets/rules", name = "noted")]
@@ -109,6 +114,40 @@ fn peers_drop(conn: String, why: String) -> Value;
 /// Whether setup has begun: before that there's no node to ask
 static STARTED: StateCell<()> = StateCell::new();
 
+/// By connection, once in_step was asked for
+static ROUNDS: StateCell<BTreeMap<String, Round>> = StateCell::new();
+
+/// Where a connection is with being in step (see in_step)
+#[derive(Default)]
+struct Round {
+    /// what the peer was asked and may still answer, oldest first
+    asked: VecDeque<Question>,
+    /// one was answered, and nothing more was to come: this has all the peer had then
+    whole: bool,
+    /// how many questions there were, for each to be another
+    questions: usize,
+    /// how many times in_step has looked since the last
+    looked: u32,
+    /// how many went without an answer until the next: it may lack what it was asked for
+    silent: usize,
+    /// how often something came from it: also only that it has dealt with some of what it was sent
+    came: u64,
+}
+
+struct Question {
+    /// the start of a scope's id that it was asked for it under, which its answer names
+    under: String,
+    /// since it was asked, nothing came that this side had to ask more for, and no event
+    quiet: bool,
+}
+
+/// How many times in_step looks for a peer's answer before it asks something else too
+const LOOKS: u32 = 20;
+/// The lengths of `Question::under`, as the rules look out for them (rules/src/lib.rs, ASKED_FROM). Each side has
+/// every other one, so a question isn't taken for an answer. They come round again: by then a question is as
+/// many times LOOKS old as there are
+const UNDER: core::ops::Range<usize> = 16..64;
+
 // ── values ──────────────────────────────────────────────────────────────────
 
 fn field<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
@@ -129,6 +168,14 @@ fn text(v: Option<&Value>) -> String {
     match v {
         Some(Value::String(x)) => x.clone(),
         _ => String::new(),
+    }
+}
+
+fn number(v: Option<&Value>) -> u64 {
+    match v {
+        Some(Value::U64(n)) => *n,
+        Some(Value::U32(n)) => *n as u64,
+        _ => 0,
     }
 }
 
@@ -305,12 +352,103 @@ fn reached(project: String, id: String, key: String) -> Value {
     answer(r.map(Value::Bool), ValueType::Bool)
 }
 
+/// Whether this has all that the nodes it's connected to have. The protocol says nothing when two are in step, but
+/// a peer can be asked something it always answers: told that there's nothing under a start of a scope's own id,
+/// one that has that scope says so, as its genesis is there. It takes what it's sent in turn, so its answer comes after
+/// all it had to say to what was sent before. If nothing came meanwhile that this side asked more for, and no
+/// event, there's nothing more to come, of any scope. Else it's asked again: look until it's whole.
+///
+/// Each question is under a start of another length, and the answer names it. So one that's late isn't taken for
+/// the next one's, before which there may have been more to come
+#[export(name = "ntwk:tickets/core.in-step")]
+fn in_step(afresh: bool) -> Value {
+    let r = ready().map(|_| {
+        let (all, heard) = (peers_all(), rules_heard());
+        let peers = items(Some(&all));
+        let (mut met, mut unasked, mut came, mut whole) = (0, 0, 0, number(field(&heard, "unread")) == 0);
+        let conns: Vec<String> = peers.iter().map(|p| text(field(p, "conn"))).collect();
+        ROUNDS.with_mut(|rs| rs.retain(|c, _| conns.contains(c)));
+        for (p, conn) in peers.iter().zip(&conns) {
+            let Some(Value::Option { value: Some(key), .. }) = field(p, "key") else {
+                whole = false;
+                continue;
+            };
+            let key = text(Some(key));
+            met += 1;
+            let scopes: Vec<String> = items(field(p, "scopes")).iter().map(|sc| text(Some(sc))).collect();
+            if scopes.is_empty() {
+                // a node of mine takes up whatever it's offered, so it will say so yet
+                if key == rules_me() && !rules_shared(key).is_empty() {
+                    whole = false;
+                } else {
+                    unasked += 1;
+                }
+                continue;
+            }
+            let mine = rules_begun(scopes.clone());
+            let question = ROUNDS.with_mut(|rs| {
+                let r = rs.entry(conn.clone()).or_default();
+                if afresh {
+                    r.whole = false;
+                    r.asked.iter_mut().for_each(|q| q.quiet = false);
+                }
+                whole &= r.whole;
+                came += if r.whole { 0 } else { r.came };
+                r.looked += 1;
+                let late = !r.asked.is_empty() && r.looked > LOOKS;
+                if r.whole || !(afresh || late || r.asked.is_empty()) {
+                    return None;
+                }
+                r.silent += late as usize;
+                // first one that's whole here, as the peer likely has it too. If it says nothing, it may lack that, or
+                // still be reading its store
+                let mut those = mine.iter().chain(scopes.iter().filter(|s| !mine.contains(s)));
+                let scope = those.nth(r.silent % scopes.len())?;
+                let initiator = matches!(field(p, "initiator"), Some(Value::Bool(true)));
+                let under = &scope[..UNDER.start + (2 * r.questions + initiator as usize) % UNDER.len()];
+                r.questions += 1;
+                r.looked = 0;
+                // it would be taken for this one's answer, if it's still to come
+                r.asked.retain(|q| q.under != under);
+                r.asked.push_back(Question { under: under.to_string(), quiet: true });
+                Some(format!("range {} {} {} 0", scope, under, "0".repeat(64)))
+            });
+            if let Some(q) = question {
+                peers_send(conn.clone(), format!("{}\n{}", q.len(), q).into_bytes());
+            }
+        }
+        Value::Record {
+            type_name: "step".to_string(),
+            fields: vec![
+                ("peers".to_string(), Value::U32(peers.len() as u32)),
+                ("met".to_string(), Value::U32(met)),
+                ("unasked".to_string(), Value::U32(unasked)),
+                ("whole".to_string(), Value::Bool(whole)),
+                ("events".to_string(), Value::U64(number(field(&heard, "events")))),
+                ("unread".to_string(), Value::U64(number(field(&heard, "unread")))),
+                ("came".to_string(), Value::U64(came)),
+            ],
+        }
+    });
+    answer(r, ValueType::Record("step".to_string()))
+}
+
+/// Whether these bytes are another's question, as in_step asks it, and nothing else. Answering it asks for nothing,
+/// so two that ask each other at once needn't both start over, again and again
+fn is_question(data: &[u8]) -> bool {
+    let Some((len, frame)) = core::str::from_utf8(data).ok().and_then(|t| t.split_once('\n')) else { return false };
+    let words: Vec<&str> = frame.split(' ').collect();
+    let ["range", scope, under, sum, "0"] = words[..] else { return false };
+    len.parse() == Ok(frame.len()) && UNDER.contains(&under.len()) && scope.starts_with(under) && sum.len() == 64 && sum.bytes().all(|b| b == b'0')
+}
+
 // ── ntwk:tickets/peers ─────────────────────────────────────────────────────────
 
 #[export(name = "ntwk:tickets/peers.setup")]
 fn setup(node: String, listen: String) -> Value {
     string((|| {
         STARTED.set(());
+        ROUNDS.set(BTreeMap::new());
         register()?;
         let me = rules_setup(node, self_id())?;
         peers_setup(listen.clone())?;
@@ -422,12 +560,33 @@ fn on_connect(conn: String, outcome: Value) -> Value {
 
 #[export(name = "theater:simple/tcp-client.on-data")]
 fn on_data(conn: String, data: Vec<u8>) -> Value {
-    peers_received(conn, data);
+    let question = is_question(&data);
+    let before = rules_heard();
+    let done = peers_received(conn.clone(), data);
+    let after = rules_heard();
+    let quiet = number(field(&before, "admitted")) == number(field(&after, "admitted")) && (question || number(field(&done, "sent")) == 0);
+    if ROUNDS.is_set() {
+        ROUNDS.with_mut(|rs| {
+            let Some(r) = rs.get_mut(&conn) else { return };
+            r.came += 1;
+            r.asked.iter_mut().for_each(|q| q.quiet &= quiet);
+            for under in items(field(&after, "listed")).iter().map(|u| text(Some(u))) {
+                if let Some(n) = r.asked.iter().position(|q| q.under == under) {
+                    r.whole |= r.asked[n].quiet;
+                    // it answers in turn: what it was asked before, it won't
+                    r.asked.drain(..=n);
+                }
+            }
+        });
+    }
     unit(Ok(()))
 }
 
 #[export(name = "theater:simple/tcp-client.on-close")]
 fn on_close(conn: String, _reason: String) -> Value {
+    if ROUNDS.is_set() {
+        ROUNDS.with_mut(|rs| rs.remove(&conn));
+    }
     peers_closed(conn);
     unit(Ok(()))
 }

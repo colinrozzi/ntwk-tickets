@@ -82,6 +82,9 @@ const MAX_LINE: usize = 1024;
 /// What ids and keys are named with, outside of here
 const ID: &str = "sha256:";
 const ED25519: &str = "ed25519:";
+/// The shortest start of a scope's id that the core asks for it under (core/src/lib.rs, in_step). Syncing by
+/// itself never gets as far as one this long
+const ASKED_FROM: usize = 16;
 
 // ── state ───────────────────────────────────────────────────────────────────
 
@@ -246,11 +249,6 @@ impl Project {
         self.genesis().is_some()
     }
 
-    /// Whether it's no project, by its genesis, which is here: nothing of it will ever count
-    fn is_other(&self) -> bool {
-        self.events.get(&self.id).is_some_and(|e| !begins(e))
-    }
-
     fn creator(&self) -> &str {
         self.genesis().map_or("", |g| &g.author)
     }
@@ -385,7 +383,12 @@ struct State {
     outputs: BTreeSet<String>,
     /// events of mine asked about, and whether a peer has shown it holds them
     asked: BTreeMap<String, bool>,
-    /// how many times these rules learned of events, but for ntwks that are no project
+    /// events the node took from peers, and has yet to tell of
+    unread: BTreeSet<String>,
+    /// how many it took, and the starts of a scope's own id it was listed under (see heard)
+    admitted: u64,
+    listed: Vec<String>,
+    /// how many times these rules learned of events
     count: u64,
 }
 
@@ -708,7 +711,7 @@ fn setup(node: String, watcher: String) -> Value {
                 false
             }
         };
-        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), produces, told: BTreeSet::new(), outputs: BTreeSet::new(), asked: BTreeMap::new(), count: 0 });
+        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), produces, told: BTreeSet::new(), outputs: BTreeSet::new(), asked: BTreeMap::new(), unread: BTreeSet::new(), admitted: 0, listed: Vec::new(), count: 0 });
         // every event from the first, and the ones still to come
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
@@ -789,16 +792,15 @@ fn changes(ticket: String) -> Value {
 #[export(name = "ntwk:tickets/rules.changed")]
 fn changed(after: u64) -> Value {
     let whole = |p: &Project, id: &String| p.now.tickets.get(id).map(|t| rec("whole", vec![("ticket", ticket_value(p, id, t)), ("changes", changes_value(p, t))]));
-    let (now, tickets, others) = if STATE.is_set() {
+    let (now, tickets) = if STATE.is_set() {
         STATE.with(|st| {
             let since = |p: &Project| p.touched.iter().filter(|(_, at)| **at > after).filter_map(|(id, _)| whole(p, id)).collect::<Vec<_>>();
-            let others = st.projects.values().filter(|p| p.is_other()).map(|p| p.id.clone()).collect();
-            (st.count, st.projects.values().flat_map(since).collect(), others)
+            (st.count, st.projects.values().flat_map(since).collect())
         })
     } else {
-        (0, Vec::new(), Vec::new())
+        (0, Vec::new())
     };
-    rec("news", vec![("now", Value::U64(now)), ("tickets", list("whole", tickets)), ("others", strings(&others))])
+    rec("news", vec![("now", Value::U64(now)), ("tickets", list("whole", tickets))])
 }
 
 #[export(name = "ntwk:tickets/rules.start")]
@@ -960,6 +962,26 @@ fn held(id: String) -> bool {
     STATE.is_set() && STATE.with_mut(|st| *st.asked.entry(id).or_insert(false))
 }
 
+/// How much is here and how much the node has still to tell of, and what peers have shown since this was last
+/// asked. See rules.pact
+#[export(name = "ntwk:tickets/rules.heard")]
+fn heard() -> Value {
+    let (events, unread, admitted, listed) = if STATE.is_set() {
+        STATE.with_mut(|st| (st.projects.values().map(|p| p.ids.len() as u64).sum(), st.unread.len() as u64, st.admitted, core::mem::take(&mut st.listed)))
+    } else {
+        (0, 0, 0, Vec::new())
+    };
+    rec("heard", vec![("events", Value::U64(events)), ("unread", Value::U64(unread)), ("admitted", Value::U64(admitted)), ("listed", strings(&listed))])
+}
+
+#[export(name = "ntwk:tickets/rules.begun")]
+fn begun(scopes: Vec<String>) -> Vec<String> {
+    if !STATE.is_set() {
+        return Vec::new();
+    }
+    STATE.with(|st| scopes.into_iter().filter(|id| st.projects.get(id).is_some_and(|p| p.ids.contains(id))).collect())
+}
+
 #[export(name = "ntwk:tickets/rules.shared")]
 fn shared(key: String) -> Vec<String> {
     offered(&key)
@@ -1016,7 +1038,11 @@ fn noted(msg: Vec<u8>) -> Value {
     let Value::Option { value: Some(n), .. } = notification(msg) else {
         return if told { unread("the node didn't say what it stored".to_string()) } else { answer(Vec::new(), false) };
     };
-    let ids = read_of(items(field(&n, "stored").unwrap_or(&Value::Bool(false))));
+    let stored = items(field(&n, "stored").unwrap_or(&Value::Bool(false)));
+    // also the ones that aren't read below. If the others can't be, these rules end
+    let told: BTreeSet<String> = stored.iter().map(|e| bare(ID, &text(field(e, "id"))).to_string()).collect();
+    STATE.with_mut(|st| st.unread.retain(|id| !told.contains(id)));
+    let ids = read_of(stored);
     if ids.is_empty() {
         return answer(Vec::new(), false);
     }
@@ -1040,10 +1066,7 @@ fn noted(msg: Vec<u8>) -> Value {
                 p.ids.insert(ev.id.clone());
                 p.events.entry(ev.id.clone()).or_insert(ev);
             }
-            // another app's ntwk may be busy, and is nothing to wait for
-            if !p.is_other() {
-                st.count += 1;
-            }
+            st.count += 1;
             let mut accepts = Vec::new();
             for place in items(&new) {
                 let id = text(field(place, "id"));
@@ -1131,6 +1154,9 @@ fn app_ids(scope: String, prefix: String) -> Vec<String> {
         if let Some(held) = st.asked.get_mut(&prefix) {
             *held = true;
         }
+        if (ASKED_FROM..64).contains(&prefix.len()) && scope.starts_with(&prefix) {
+            st.listed.push(prefix.clone());
+        }
     });
     STATE.with(|st| st.projects.get(&scope).map(|p| under(&p.ids, &prefix).into_iter().cloned().collect()).unwrap_or_default())
 }
@@ -1202,5 +1228,13 @@ fn app_get(ids: Vec<String>) -> Value {
 
 #[export(name = "ntwk:sync/app.admit")]
 fn app_admit(file: Vec<u8>) -> Result<String, String> {
-    node_admit(file).map(|id| bare(ID, &id).to_string())
+    let id = bare(ID, &node_admit(file)?).to_string();
+    STATE.with_mut(|st| {
+        st.admitted += 1;
+        // the node will tell of it: also of one it had already, if these rules are still reading its store
+        if !st.projects.values().any(|p| p.ids.contains(&id)) {
+            st.unread.insert(id.clone());
+        }
+    });
+    Ok(id)
 }

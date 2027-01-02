@@ -56,9 +56,11 @@ exits. A change prints the ticket or project as it is after it. Setting what's s
   `--` ends them.
 - Exit codes: 0 done; 1 it failed, and stderr says why; 2 asked wrongly; 3 no other node is up that has
   the project (for a new or joined one: that's yours), and nothing was written; 124 timed out, and stderr
-  says at what. `projects`, `ls` and `show` answer with no other node up too, from what their home knew
-  last: they print it, say so on stderr, and exit 3, also if what they're asked for isn't known there.
-- A command that hasn't caught up with the other nodes after 5 s goes on, and stderr says so: its answer may be
+  says at what. `projects`, `ls` and `show` answer with no other node up too, from what their home had read
+  so far, which may not be all it has: they print it, say so on stderr, and exit 3, also if what they're asked for isn't
+  among that.
+- A command asks the other nodes whether it has all they have (see How it's put together), and waits while more comes. Once
+  nothing has come for 5 s and it still hasn't all, it goes on, and stderr says so: its answer may be
   old, what it writes follows only what had come, and a "no ticket" may only not have come yet. It exits as it
   would have otherwise: 3 is only for no other node, not for being behind.
 
@@ -220,8 +222,7 @@ It prints JSON, one value a line:
   is up, or this one hasn't caught up with them, and no ticket is told of until it has. It's said when it changes, and every
   30 seconds, so silence for much longer means that something's wrong.
 
-In step is two seconds with nothing new, which is a guess, as a command's is. A ntwk that another node offers and that
-turns out to be no project isn't waited for. It takes no ticket and no `--timeout`. It ends when it's stopped, when it finds that nobody reads it
+It's in step when the other nodes say so, as for a command. It takes no ticket and no `--timeout`. It ends when it's stopped, when it finds that nobody reads it
 any more (within half a minute), or, exiting 1, when its store can't be read.
 
 ## Done when it's merged
@@ -362,6 +363,11 @@ time, it panics, so that whoever keeps it up can start it afresh.
 told of a range of ids that differs from its own answers with the ids it has there; so the core tells it
 that under the event's whole id there's nothing, and a peer that has the event says so.
 
+**Whether this has all that another node has** is asked the same way, under a start of a ntwk's own id: a peer that has the
+ntwk lists its genesis. It answers in turn, so after all it had to say before. If nothing came meanwhile that this side asked
+more for, and no event, there's no more to come; else it's asked again. Each question is under a start of another length,
+which the answer names, so a late one isn't taken for the next. And what the node took from a peer counts only once the rules have read it.
+
 ### The app
 
 `nix build .#app` has the app without its host, for a keeper to run: `tickets-app.wasm`, the root; the
@@ -392,10 +398,9 @@ core's. Its grant of `runtime` is then children, and not built-in only, which wo
 - Two members who remove each other at the same moment are both out.
 - A removed member who writes on, with a node that doesn't refuse it, is heard if any member's node that
   hasn't yet learned of the removal takes it from them.
-- Knowing that a command has caught up: it waits for half a second with nothing new, as ntwk-agents does.
+- Asking a node that syncs nothing with this one yet: there, a command takes half a second with nothing new for having
+  caught up.
 - Reading the whole store before syncing. A core syncs as soon as it's up, while it still reads its store, so it
-  asks for much that it has; with a store of thousands of events a command may not catch up in its 5 s (t-5abf6e93b13a).
-  It may also take half a second's quiet while it reads for having caught up, and give an old answer with no warning.
-- Not waiting for a ntwk that will never be a project. Where your nodes sync one, every command waits its 5 s and says it
-  hasn't caught up, even if it has. Leaving those out has to come after the last: until then that wait is what
-  gets some answers right.
+  asks for much that it has, and sends much that the others have: with a store of thousands of events that's most of a
+  command's time. With no other node up, a read answers from what it had read so far, and what only its own home has may be
+  missing beside others too (t-b55dbbcf3b9c).

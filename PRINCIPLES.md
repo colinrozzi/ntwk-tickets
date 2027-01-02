@@ -133,9 +133,23 @@ building, there: what it started with may no longer be there to ask, and a resta
 may be behind, or work out what the rules already have. And an order to go on from would be this node's own, by arrival. This way
 starting and going on are one path, and nothing is lost when either side starts again.
 
-**So:** it says nothing of tickets until it's in step, and then says that. For that it doesn't wait for a ntwk whose genesis is here
-and isn't a project's: nodes of mine offer some for good, and it would never be in step. A command still counts those as missing, and
-warns: it starts with its store unread, and leaving them out gave old answers with no warning (ticket t-5abf6e93b13a).
+**So:** it says nothing of tickets until it's in step, and then says that.
 
-*State and not events, and telling nothing until it's in step: ticket t-9bc5676c3ea8, by its plan and that plan's review. Which ntwks
-it waits for, and two seconds of quiet where a command has half a second: decided in building, there.*
+*State and not events, and telling nothing until it's in step: ticket t-9bc5676c3ea8, by its plan and that plan's review.*
+
+## A node asks whether it's behind, and doesn't guess
+
+A core asks each peer something that it always answers, and in turn. Its answer, with nothing more to come before it, says that
+this has all the peer had.
+
+**Why:** quiet says nothing. A peer that's busy, or still reading its store, is quiet too, and so is this side while it reads its own. And
+what was waited for besides, that each ntwk turns out to be a project, never came for some, so every command warned.
+
+**So:** it doesn't matter what a ntwk is, or whether anyone has it. What this node took counts once the rules have read it. Waiting ends when
+nothing has come for a while, not when it has taken long. The protocol gets no new word for it. Quiet still decides for
+a peer that shares nothing with this node, as there's nothing to ask it about.
+
+*Ticket t-b55dbbcf3b9c, by its plan and that plan's review. That each question differs, so a late answer isn't taken for the
+next one's, that a node of mine that has yet to take up what it's offered is waited for, and that a peer saying it has dealt with some of
+what it was sent counts as something coming (the plan had only events): decided in building, ticket t-fd6bbce01d7d. With four
+commands at once, the keeper was busy with what they sent it for longer than they waited, and all four answered from before.*

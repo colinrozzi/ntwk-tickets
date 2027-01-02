@@ -11,9 +11,6 @@ use ntwk_host::theater::id::TheaterId;
 
 use crate::{names, App, Change, Peer, Ticket, PATIENCE};
 
-/// How long nothing more must arrive to be in step
-const QUIET: Duration = Duration::from_secs(2);
-
 /// What [`Follower::look`] found
 #[derive(Debug, Default)]
 pub struct Look {
@@ -41,7 +38,7 @@ impl<'a> Follower<'a> {
         Follower { app, core: None, now: 0, known: BTreeMap::new(), untold: BTreeMap::new(), met: None }
     }
 
-    /// What's new. It answers at once if nothing is; else it waits until nothing more arrives for a moment, for 10 s at most
+    /// What's new. It answers at once if nothing is; else it waits until this has caught up again, for 10 s at most
     pub async fn look(&mut self) -> Result<Look, String> {
         self.take().await?;
         let peers = self.app.connected().await?;
@@ -49,8 +46,8 @@ impl<'a> Follower<'a> {
             self.met = None;
         } else if self.met.as_ref() != Some(&peers) || !self.untold.is_empty() {
             self.met = None;
-            // it has no limit of its own while none of them has shown its key
-            if tokio::time::timeout(2 * PATIENCE, self.app.settled(QUIET, true)).await.unwrap_or(Ok(Some(false)))? == Some(true) {
+            // it has no limit of its own while more keeps coming, or none of them has shown its key
+            if tokio::time::timeout(2 * PATIENCE, self.app.caught_up()).await.unwrap_or(Ok(Some(false)))? == Some(true) {
                 self.met = Some(self.app.connected().await?);
             }
             // what came meanwhile. From another core, it may be a part of what there is
