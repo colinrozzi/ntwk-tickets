@@ -221,9 +221,12 @@ async fn a_command_that_hasnt_caught_up_says_so() {
         let last = why.lines().last().unwrap();
         assert!(last.contains(what) && last.contains(behind), "{o:?}");
     }
-    let why = err(&short);
-    let last = why.lines().last().unwrap();
-    assert!(last.contains("isn't a ticket") && !last.contains(behind), "{short:?}");
+    let (plan, member) = tokio::join!(me.cmd(&["review", name, "abc", "approve"]), me.cmd(&["assign", name, "alice"]));
+    for (o, what) in [(short, "isn't a ticket"), (plan, "no plan abc"), (member, "no member alice")] {
+        let why = err(&o);
+        let last = why.lines().last().unwrap();
+        assert!(last.contains(what) && !last.contains(behind), "{o:?}");
+    }
     assert!(joined.status.success() && err(&joined).contains("not all of the project may have come"), "{joined:?}");
 
     // it's written all the same, and as ever not done until another node has it

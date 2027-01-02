@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use ntwk_host::theater;
 use serde::Serialize;
-use theater::actor::ActorHandle;
+use theater::actor::{ActorError, ActorHandle};
 use theater::config::actor_manifest::{FileSystemHandlerConfig, HandlerConfig, ManifestConfig};
 use theater::config::inheritance::{HandlerInheritance, HandlerPermissionPolicy};
 use theater::config::permissions::RuntimePermissions;
@@ -170,6 +170,25 @@ impl Runtime {
         self.commands.send(TheaterCommand::StopActor { actor_id: id, response_tx: tx }).map_err(|e| e.to_string())?;
         rx.await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
     }
+}
+
+/// Why a call to an actor failed
+#[derive(Debug, Clone, PartialEq)]
+pub enum Uncalled {
+    /// the actor answered with an error
+    Refused(String),
+    /// it didn't answer, as it has ended
+    Ended(String),
+}
+
+/// Call an actor, telling what it refused from its having ended. Asking afterwards wouldn't do: another may
+/// have been started in its place by then
+pub async fn ask(actor: &ActorHandle, f: &str, args: Vec<Value>) -> Result<Value, Uncalled> {
+    actor.call_function(f.to_string(), Value::Tuple(args)).await.map_err(|e| match e {
+        ActorError::Returned(why) => Uncalled::Refused(why),
+        ActorError::ChannelClosed | ActorError::ShuttingDown | ActorError::Panicked(_) | ActorError::Internal(_) => Uncalled::Ended(e.to_string()),
+        e => Uncalled::Refused(e.to_string()),
+    })
 }
 
 /// Call the root

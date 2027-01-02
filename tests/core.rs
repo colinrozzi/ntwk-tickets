@@ -313,16 +313,20 @@ async fn an_app_whose_store_cant_be_read_answers_nothing() {
 
     let (event, aside) = (home.path().join(format!("node/events/sha256:{t}")), home.path().join("aside"));
     std::fs::rename(&event, &aside).unwrap();
+    let node = home.path().canonicalize().unwrap().join("node").to_string_lossy().to_string();
+    let says = |why: &str| why.contains(&node);
     // it may end before it has answered who it is, or after
     let why = match App::run(options(home.path(), keys.path())).await {
         Err(e) => e,
         Ok(a) => {
-            let mut last = String::new();
-            let mut failed = 0;
+            let (mut last, mut failed) = (String::new(), 0);
             for _ in 0..300 {
                 match a.tickets().await {
                     Ok(_) => failed = 0,
-                    Err(e) => (last, failed) = (e, failed + 1),
+                    Err(e) => {
+                        assert!(says(&e), "{e}");
+                        (last, failed) = (e, failed + 1)
+                    }
                 }
                 if failed == 20 {
                     break;
@@ -333,7 +337,7 @@ async fn an_app_whose_store_cant_be_read_answers_nothing() {
             last
         }
     };
-    assert!(why.contains(&*home.path().canonicalize().unwrap().join("node").to_string_lossy()), "{why}");
+    assert!(says(&why), "{why}");
 
     std::fs::rename(&aside, &event).unwrap();
     let a = App::run(options(home.path(), keys.path())).await.unwrap();

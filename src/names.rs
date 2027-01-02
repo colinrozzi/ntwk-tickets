@@ -68,7 +68,7 @@ pub fn find_ticket<'a>(tickets: &'a [Ticket], name: &str) -> Result<&'a Ticket, 
 /// The plan this names, of those among a ticket's changes: its id, or the start of it
 pub fn find_plan<'a>(changes: &'a [Change], name: &str) -> Result<&'a Change, Unfound> {
     let start = name.to_ascii_lowercase();
-    one("plan", name, changes.iter().filter(|c| c.kind == "plan" && is_start(&start) && c.id.starts_with(&start)).collect(), |c| &c.id)
+    one("plan", name, changes.iter().filter(|c| c.kind == "plan" && is_start(&start) && c.id.starts_with(&start)).collect(), |c| &c.id).map_err(|e| could_be(&start, e))
 }
 
 /// The project this names: its name, or the start of its id
@@ -81,7 +81,12 @@ pub fn find_project<'a>(projects: &'a [Project], name: &str) -> Result<&'a Proje
 /// The key this names, of these: whole, or its start
 pub fn find_key<'a>(keys: &'a [String], name: &str) -> Result<&'a String, Unfound> {
     let start = name.to_ascii_lowercase();
-    one("member", name, keys.iter().filter(|k| is_start(&start) && k.starts_with(&start)).collect(), |k| k)
+    one("member", name, keys.iter().filter(|k| is_start(&start) && k.starts_with(&start)).collect(), |k| k).map_err(|e| could_be(&start, e))
+}
+
+/// What only goes by its id isn't missing if this couldn't be the start of one
+fn could_be(start: &str, e: Unfound) -> Unfound {
+    Unfound { missing: e.missing && is_start(start), ..e }
 }
 
 fn one<'a, T>(what: &str, name: &str, found: Vec<&'a T>, called: impl Fn(&T) -> &String) -> Result<&'a T, Unfound> {
@@ -154,5 +159,18 @@ mod tests {
         assert_eq!(find_project(&ps, "11aa22c").unwrap().id, ps[2].id);
         assert!(find_project(&ps, "ntwk").is_err(), "which?");
         assert!(find_project(&ps, "220000").unwrap_err().why.contains("more than one"), "one's name, and another's id");
+    }
+
+    #[test]
+    fn only_a_name_that_could_be_one_is_missing() {
+        let key = "ab".repeat(32);
+        for (name, missing) in [("ffffff", true), ("ff", false), ("alice!", false), ("", false)] {
+            assert_eq!(find_ticket(&[], name).unwrap_err().missing, missing, "{name}");
+            assert_eq!(find_plan(&[], name).unwrap_err().missing, missing, "{name}");
+            assert_eq!(find_key(std::slice::from_ref(&key), name).unwrap_err().missing, missing, "{name}");
+        }
+        // a project goes by any name
+        assert!(find_project(&[], "alice!").unwrap_err().missing);
+        assert!(!find_ticket(&[ticket("3f9a2c1"), ticket("3f9a2c2")], "3f9a2c").unwrap_err().missing);
     }
 }
