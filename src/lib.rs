@@ -200,6 +200,7 @@ pub struct App {
     sync: String,
     _discovery: ntwk_syncer::Discovery,
     _looking: Option<Task>,
+    home: PathBuf,
     _lock: File,
 }
 
@@ -266,7 +267,7 @@ impl App {
             }
             None => None,
         };
-        let mut app = App { runtime, root, key: String::new(), writer: String::new(), as_runner: opts.signs == Signs::Runner, sync: opts.sync, _discovery: discovery, _looking: looking, _lock: lock };
+        let mut app = App { runtime, root, key: String::new(), writer: String::new(), as_runner: opts.signs == Signs::Runner, sync: opts.sync, _discovery: discovery, _looking: looking, home, _lock: lock };
         app.key = text(app.call("me", vec![]).await?);
         app.writer = text(app.call("writer", vec![]).await?);
         Ok(app)
@@ -280,8 +281,22 @@ impl App {
     }
 
     async fn call(&self, f: &str, args: Vec<Value>) -> Result<Value, String> {
-        let (_, core) = self.core().await?;
-        ntwk_host::call(&core, &format!("ntwk:tickets/core.{f}"), args).await
+        let answered = match self.core().await {
+            Ok((_, core)) => ntwk_host::call(&core, &format!("ntwk:tickets/core.{f}"), args).await,
+            Err(e) => Err(e),
+        };
+        match answered {
+            Err(e) => Err(self.ended(e).await),
+            ok => ok,
+        }
+    }
+
+    /// Why a call failed: what it says, or that there's no core left to ask, which it can't say well
+    async fn ended(&self, e: String) -> String {
+        match self.core().await {
+            Ok(_) => e,
+            Err(_) => format!("the app in {} has ended, or part of it ({e}). If it does each time, its node can't read its store, {}", self.home.display(), self.home.join("node").display()),
+        }
     }
 
     /// My key: how my nodes know each other, and who I write as (but see [`App::writer`])
@@ -460,7 +475,10 @@ impl App {
 
     /// The cores this one is connected to
     pub async fn connected(&self) -> Result<Vec<Peer>, String> {
-        let v = runtime::call(&self.root, "ntwk:tickets/peers.connected", vec![]).await?;
+        let v = match runtime::call(&self.root, "ntwk:tickets/peers.connected", vec![]).await {
+            Ok(v) => v,
+            Err(e) => return Err(self.ended(e).await),
+        };
         Ok(items(&v).iter().map(|p| Peer { key: string(field(p, "key")), projects: strings(field(p, "projects")) }).collect())
     }
 

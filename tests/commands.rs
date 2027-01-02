@@ -212,6 +212,20 @@ async fn a_command_that_hasnt_caught_up_says_so() {
     let last = why.lines().last().unwrap();
     assert!(last.contains("no ticket") && last.contains(behind), "{not:?}");
 
+    // nor is a plan, or what `merged` is asked about. But a name that couldn't be one will never come
+    let none = "ab".repeat(6);
+    let (plan, merged, short, joined) =
+        tokio::join!(me.cmd(&["review", name, &none, "approve"]), me.cmd(&["merged", "t-ffffffffffff"]), me.cmd(&["show", "t-ff"]), me.cmd(&["project", "join", &p, other.key()]));
+    for (o, what) in [(plan, "no plan"), (merged, "no ticket")] {
+        let why = err(&o);
+        let last = why.lines().last().unwrap();
+        assert!(last.contains(what) && last.contains(behind), "{o:?}");
+    }
+    let why = err(&short);
+    let last = why.lines().last().unwrap();
+    assert!(last.contains("isn't a ticket") && !last.contains(behind), "{short:?}");
+    assert!(joined.status.success() && err(&joined).contains("not all of the project may have come"), "{joined:?}");
+
     // it's written all the same, and as ever not done until another node has it
     let o = me.cmd(&["comment", name, "late"]).await;
     assert!(o.status.success() && err(&o).contains(behind), "{o:?}");

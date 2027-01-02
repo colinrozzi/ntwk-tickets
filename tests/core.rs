@@ -299,6 +299,47 @@ async fn a_core_that_cant_read_what_its_node_stored_is_started_again() {
     assert_eq!(ticket(&a.core, &t, 0).await, before);
 }
 
+/// An event its node has, and can't read: no core can have them all. The app says that it ended and where, and
+/// never answers without it. Once it can be read again, so can the rest
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_whose_store_cant_be_read_answers_nothing() {
+    let keys = tempfile::tempdir().unwrap();
+    let Peer { core: a, home } = peer(keys.path()).await;
+    let p = a.start("ntwk", &[]).await.unwrap();
+    project(&a, &p, 1).await;
+    let t = a.open(&p, "x", "").await.unwrap();
+    let before = ticket(&a, &t, 0).await;
+    drop(a);
+
+    let (event, aside) = (home.path().join(format!("node/events/sha256:{t}")), home.path().join("aside"));
+    std::fs::rename(&event, &aside).unwrap();
+    // it may end before it has answered who it is, or after
+    let why = match App::run(options(home.path(), keys.path())).await {
+        Err(e) => e,
+        Ok(a) => {
+            let mut last = String::new();
+            let mut failed = 0;
+            for _ in 0..300 {
+                match a.tickets().await {
+                    Ok(_) => failed = 0,
+                    Err(e) => (last, failed) = (e, failed + 1),
+                }
+                if failed == 20 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert_eq!(failed, 20, "it still answers");
+            last
+        }
+    };
+    assert!(why.contains(&*home.path().canonicalize().unwrap().join("node").to_string_lossy()), "{why}");
+
+    std::fs::rename(&aside, &event).unwrap();
+    let a = App::run(options(home.path(), keys.path())).await.unwrap();
+    assert_eq!(ticket(&a, &t, 0).await, before);
+}
+
 /// The core stops: the root starts another, which rebuilds the tickets from the node, takes the
 /// same address, and syncs again
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

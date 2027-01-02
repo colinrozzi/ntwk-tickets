@@ -47,40 +47,48 @@ pub fn name_projects(projects: &mut [Project]) {
     }
 }
 
+/// Why a name finds nothing
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unfound {
+    pub why: String,
+    /// it could be one that isn't here: not one that names nothing, or more than one
+    pub missing: bool,
+}
+
 /// The ticket this names: `t-3f9a2c`, with or without the `t-`, and as much of its id as you like.
 /// A ticket that was moved from the old format goes by the id it had then as well
-pub fn find_ticket<'a>(tickets: &'a [Ticket], name: &str) -> Result<&'a Ticket, String> {
+pub fn find_ticket<'a>(tickets: &'a [Ticket], name: &str) -> Result<&'a Ticket, Unfound> {
     let start = name.strip_prefix("t-").unwrap_or(name).to_ascii_lowercase();
     if !is_start(&start) {
-        return Err(format!("{name} isn't a ticket: they go by t- and the start of their id, at least {SHORTEST} characters"));
+        return Err(Unfound { why: format!("{name} isn't a ticket: they go by t- and the start of their id, at least {SHORTEST} characters"), missing: false });
     }
     one("ticket", name, tickets.iter().filter(|t| t.id.starts_with(&start) || t.was.as_ref().is_some_and(|w| w.starts_with(&start))).collect(), |t| &t.name)
 }
 
 /// The plan this names, of those among a ticket's changes: its id, or the start of it
-pub fn find_plan<'a>(changes: &'a [Change], name: &str) -> Result<&'a Change, String> {
+pub fn find_plan<'a>(changes: &'a [Change], name: &str) -> Result<&'a Change, Unfound> {
     let start = name.to_ascii_lowercase();
     one("plan", name, changes.iter().filter(|c| c.kind == "plan" && is_start(&start) && c.id.starts_with(&start)).collect(), |c| &c.id)
 }
 
 /// The project this names: its name, or the start of its id
-pub fn find_project<'a>(projects: &'a [Project], name: &str) -> Result<&'a Project, String> {
+pub fn find_project<'a>(projects: &'a [Project], name: &str) -> Result<&'a Project, Unfound> {
     let start = name.to_ascii_lowercase();
     // either: a project may be named as another's id starts
     one("project", name, projects.iter().filter(|p| p.here && (p.name == name || (is_start(&start) && p.id.starts_with(&start)))).collect(), |p| &p.name)
 }
 
 /// The key this names, of these: whole, or its start
-pub fn find_key<'a>(keys: &'a [String], name: &str) -> Result<&'a String, String> {
+pub fn find_key<'a>(keys: &'a [String], name: &str) -> Result<&'a String, Unfound> {
     let start = name.to_ascii_lowercase();
     one("member", name, keys.iter().filter(|k| is_start(&start) && k.starts_with(&start)).collect(), |k| k)
 }
 
-fn one<'a, T>(what: &str, name: &str, found: Vec<&'a T>, called: impl Fn(&T) -> &String) -> Result<&'a T, String> {
+fn one<'a, T>(what: &str, name: &str, found: Vec<&'a T>, called: impl Fn(&T) -> &String) -> Result<&'a T, Unfound> {
     match found.as_slice() {
         [x] => Ok(x),
-        [] => Err(format!("no {what} {name}")),
-        _ => Err(format!("more than one {what} {name}: {}", found.iter().map(|x| called(x).as_str()).collect::<Vec<_>>().join(", "))),
+        [] => Err(Unfound { why: format!("no {what} {name}"), missing: true }),
+        _ => Err(Unfound { why: format!("more than one {what} {name}: {}", found.iter().map(|x| called(x).as_str()).collect::<Vec<_>>().join(", ")), missing: false }),
     }
 }
 
@@ -107,10 +115,10 @@ mod tests {
                 assert_eq!(find_ticket(&ts, name).unwrap().id, t.id, "{name}");
             }
         }
-        let e = find_ticket(&ts, "t-3f9a2c").unwrap_err();
+        let e = find_ticket(&ts, "t-3f9a2c").unwrap_err().why;
         assert!(e.contains("more than one") && e.contains("t-3f9a2c1, t-3f9a2c28, t-3f9a2c27"), "{e}");
-        assert!(find_ticket(&ts, "t-3f9b0").unwrap_err().contains("at least 6"));
-        assert!(find_ticket(&ts, "t-ffffff").unwrap_err().contains("no ticket"));
+        assert!(find_ticket(&ts, "t-3f9b0").unwrap_err().why.contains("at least 6"));
+        assert!(find_ticket(&ts, "t-ffffff").unwrap_err().why.contains("no ticket"));
         assert!(find_ticket(&ts, "").is_err());
     }
 
@@ -123,7 +131,7 @@ mod tests {
         assert_eq!(ts.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["t-3f9a2c1", "t-bb0000", "t-cc0000"]);
         assert_eq!(find_ticket(&ts, "t-dd0000").unwrap().id, ts[2].id);
         assert_eq!(find_ticket(&ts, "t-3f9a2c2").unwrap().id, ts[1].id);
-        assert!(find_ticket(&ts, "t-3f9a2c").unwrap_err().contains("more than one"));
+        assert!(find_ticket(&ts, "t-3f9a2c").unwrap_err().why.contains("more than one"));
     }
 
     #[test]
@@ -131,9 +139,9 @@ mod tests {
         let change = |kind: &str, start: &str| Change { id: format!("{start:0<64}"), author: String::new(), kind: kind.into(), text: String::new(), targets: vec![], plan: None, verdict: None, parents: vec![], depth: 0 };
         let changes = [change("plan", "3f9a2c1"), change("comment", "3f9a2c2"), change("plan", "3f9a2c3"), change("comment", "bb")];
         assert_eq!(find_plan(&changes, "3F9A2C1").unwrap().id, changes[0].id);
-        assert!(find_plan(&changes, "3f9a2c").unwrap_err().contains("more than one"));
+        assert!(find_plan(&changes, "3f9a2c").unwrap_err().why.contains("more than one"));
         for none in ["bb0000", "3f9a2c2", "3f9a", ""] {
-            assert!(find_plan(&changes, none).unwrap_err().contains("no plan"), "{none}");
+            assert!(find_plan(&changes, none).unwrap_err().why.contains("no plan"), "{none}");
         }
     }
 
@@ -145,6 +153,6 @@ mod tests {
         assert_eq!(find_project(&ps, "chat").unwrap().id, ps[1].id);
         assert_eq!(find_project(&ps, "11aa22c").unwrap().id, ps[2].id);
         assert!(find_project(&ps, "ntwk").is_err(), "which?");
-        assert!(find_project(&ps, "220000").unwrap_err().contains("more than one"), "one's name, and another's id");
+        assert!(find_project(&ps, "220000").unwrap_err().why.contains("more than one"), "one's name, and another's id");
     }
 }

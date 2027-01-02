@@ -4,12 +4,12 @@
 //! actors' logs; catches up with the cores on this machine; does the one thing; and waits until
 //! another node has it. stdout is the answer (a table, a ticket, or JSON), stderr is everything else.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ntwk_tickets::names::{find_key, find_plan, find_project, find_ticket};
+use ntwk_tickets::names::{find_key, find_plan, find_project, find_ticket, Unfound};
 use ntwk_tickets::{is_repo, App, Change, Options, Project, Signs, Ticket, MAX_REPO, STATUSES, UNLISTED, VERDICTS};
 
 use crate::merged::{ask_all, finished, prs, since_finished, Pr};
@@ -126,12 +126,20 @@ fn parse(command: &str, args: &[&str]) -> Result<Args, String> {
 enum Failed {
     /// no other node is up that would take it
     Alone(String),
+    /// it names something that isn't here
+    Missing(String),
     Because(String),
 }
 
 impl From<String> for Failed {
     fn from(e: String) -> Self {
         Failed::Because(e)
+    }
+}
+
+impl From<Unfound> for Failed {
+    fn from(e: Unfound) -> Self {
+        if e.missing { Failed::Missing(e.why) } else { Failed::Because(e.why) }
     }
 }
 
@@ -144,9 +152,14 @@ pub async fn main(command: &str, args: &[&str]) -> ExitCode {
         }
     };
     let waiting = RefCell::new("starting up".to_string());
-    match tokio::time::timeout(args.timeout, run(command, &args, &waiting)).await {
+    let behind = Cell::new(false);
+    match tokio::time::timeout(args.timeout, run(command, &args, &waiting, &behind)).await {
         Ok(Ok(())) => ExitCode::SUCCESS,
-        Ok(Err(Failed::Because(e))) => {
+        Ok(Err(Failed::Missing(e))) if behind.get() => {
+            eprintln!("ntwk-tickets: {e} ({BEHIND}: it may not have come yet)");
+            ExitCode::FAILURE
+        }
+        Ok(Err(Failed::Because(e) | Failed::Missing(e))) => {
             eprintln!("ntwk-tickets: {e}");
             ExitCode::FAILURE
         }
@@ -169,7 +182,8 @@ enum Answer {
     Ticket(String),
 }
 
-async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<(), Failed> {
+/// `waiting`: what it's at; `behind`: whether this home hadn't caught up with the others
+async fn run(command: &str, args: &Args, waiting: &RefCell<String>, behind: &Cell<bool>) -> Result<(), Failed> {
     let mut opts = Options::new(home().join("cli"), UNLISTED.to_string());
     opts.signs = args.signs;
     let app = App::run_spare(opts, false, &home().join("spare"), false).await?;
@@ -181,22 +195,20 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
 
     now("catching up with the other nodes");
     let caught_up = app.caught_up().await?;
-    let (alone, behind) = (caught_up.is_none(), caught_up == Some(false));
-    if behind {
+    let alone = caught_up.is_none();
+    if caught_up == Some(false) {
+        behind.set(true);
         eprintln!("ntwk-tickets: {BEHIND}: this goes by what's here so far, which may be old");
     }
-    // what isn't here may only not have come yet
-    let missing = |e: String| if behind { format!("{e} ({BEHIND}: it may not have come yet)") } else { e };
     if matches!(command, "projects" | "ls" | "show") {
         if alone {
             eprintln!("ntwk-tickets: no other node is up here: this is what was known last");
         }
-        let answered = match command {
-            "projects" => projects(&app, args.json).await,
+        return match command {
+            "projects" => projects(&app, args.json).await.map_err(Failed::from),
             "ls" => ls(&app, args).await,
             _ => show(&app, words[0], args.json).await,
         };
-        return answered.map_err(|e| missing(e).into());
     }
 
     // nothing is written until someone is there to take it: else it would wait in this home, and
@@ -241,12 +253,14 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
             while !app.projects().await?.iter().any(|p| p.here && p.id == id) {
                 tokio::time::sleep(POLL).await;
             }
-            app.caught_up().await?;
+            if app.caught_up().await? == Some(false) {
+                eprintln!("ntwk-tickets: {BEHIND}: not all of the project may have come yet");
+            }
             (vec![(id.clone(), id.clone())], Answer::Project(id))
         }
         ("project", [change, name, k]) => {
             let projects = app.projects().await?;
-            let p = find_project(&projects, name).map_err(missing)?;
+            let p = find_project(&projects, name)?;
             others_up(&app, &p.id, &p.name).await?;
             let event = if *change == "add" {
                 let k = key(k, &me)?;
@@ -261,10 +275,10 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
         }
         ("new", [name, title, body @ ..]) => {
             let projects = app.projects().await?;
-            let p = find_project(&projects, name).map_err(missing)?;
+            let p = find_project(&projects, name)?;
             others_up(&app, &p.id, &p.name).await?;
             let tickets = app.tickets().await?;
-            let parent = args.parent.as_deref().map(|t| find_ticket(&tickets, t)).transpose().map_err(missing)?;
+            let parent = args.parent.as_deref().map(|t| find_ticket(&tickets, t)).transpose()?;
             if let Some(t) = parent.filter(|t| t.project_id != p.id) {
                 return Err(format!("{} is in {}, and a ticket's parent is in its own project", t.name, line(&t.project)).into());
             }
@@ -273,7 +287,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
         }
         (_, [name, rest @ ..]) => {
             let tickets = app.tickets().await?;
-            let t = find_ticket(&tickets, name).map_err(missing)?;
+            let t = find_ticket(&tickets, name)?;
             others_up(&app, &t.project_id, &t.project).await?;
             let said = rest.join(" ");
             let event = match command {
@@ -289,7 +303,7 @@ async fn run(command: &str, args: &Args, waiting: &RefCell<String>) -> Result<()
                 "plan" => Some(app.plan(&t.id, &args.targets, &said).await?),
                 "review" => {
                     let changes = app.changes(&t.id).await?;
-                    let plan = find_plan(&changes, rest[0]).map_err(|e| format!("{e}: a review names a plan of {}", t.name))?;
+                    let plan = find_plan(&changes, rest[0]).map_err(|e| Unfound { why: format!("{}: a review names a plan of {}", e.why, t.name), ..e })?;
                     Some(app.review(&t.id, &plan.id, rest[1], &rest[2..].join(" ")).await?)
                 }
                 _ => Some(app.link(&t.id, &said).await?),
@@ -426,7 +440,7 @@ fn key(k: &str, me: &str) -> Result<String, String> {
 }
 
 /// A member said by their key, its start, or `me`
-fn member<'a>(members: &'a [String], k: &str, me: &str) -> Result<&'a String, String> {
+fn member<'a>(members: &'a [String], k: &str, me: &str) -> Result<&'a String, Unfound> {
     find_key(members, if k == "me" { me } else { k })
 }
 
@@ -485,14 +499,14 @@ async fn projects(app: &App, json: bool) -> Result<(), String> {
     print(json, &projects, || projects.iter().for_each(print_project))
 }
 
-async fn ls(app: &App, args: &Args) -> Result<(), String> {
+async fn ls(app: &App, args: &Args) -> Result<(), Failed> {
     let projects = app.projects().await?;
     let project = args.project.as_deref().map(|p| find_project(&projects, p)).transpose()?;
     let assignee = match args.assignee.as_deref() {
         None => None,
         Some("me") => Some(app.key().to_string()),
         Some(k) if k.len() >= 6 && k.bytes().all(|b| b.is_ascii_hexdigit()) => Some(k.to_ascii_lowercase()),
-        Some(k) => return Err(format!("{k} isn't a key, or the start of one")),
+        Some(k) => return Err(format!("{k} isn't a key, or the start of one").into()),
     };
     let mut tickets = app.tickets().await?;
     let parent = args.parent.as_deref().map(|p| find_ticket(&tickets, p).cloned()).transpose()?;
@@ -503,7 +517,8 @@ async fn ls(app: &App, args: &Args) -> Result<(), String> {
             && assignee.as_ref().is_none_or(|k| t.assignee.as_ref().is_some_and(|a| a.starts_with(k)))
     });
     sort(&mut tickets);
-    print(args.json, &tickets, || tickets.iter().for_each(print_ticket))
+    print(args.json, &tickets, || tickets.iter().for_each(print_ticket))?;
+    Ok(())
 }
 
 fn sort(tickets: &mut [Ticket]) {
@@ -526,9 +541,9 @@ struct Whole {
     changes: Vec<Change>,
 }
 
-async fn show(app: &App, name: &str, json: bool) -> Result<(), String> {
+async fn show(app: &App, name: &str, json: bool) -> Result<(), Failed> {
     let mut tickets = app.tickets().await?;
-    let (ticket, changes) = app.ticket(&find_ticket(&tickets, name)?.id).await?.ok_or("the ticket is gone")?;
+    let (ticket, changes) = app.ticket(&find_ticket(&tickets, name)?.id).await?.ok_or("the ticket is gone".to_string())?;
     let parent = tickets.iter().find(|p| child_of(&ticket, p)).cloned();
     tickets.retain(|t| child_of(t, &ticket));
     sort(&mut tickets);
@@ -576,7 +591,8 @@ async fn show(app: &App, name: &str, json: bool) -> Result<(), String> {
                 _ => println!("\n{by} said:\n{}", inset(&c.text)),
             }
         }
-    })
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]
