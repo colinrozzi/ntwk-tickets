@@ -150,10 +150,12 @@ pub const UNLISTED: &str = "127.0.0.1:0";
 /// How often an unlisted core looks for others
 const LOOK: Duration = Duration::from_secs(1);
 
-/// How long nothing new must arrive for [`App::caught_up`] from a peer that can't be asked, and how long it waits while
+/// How long nothing new must arrive for [`App::caught_up`] beside a peer that can't be asked, and how long it waits while
 /// nothing does
 const QUIET: Duration = Duration::from_millis(500);
 const PATIENCE: Duration = Duration::from_secs(5);
+/// The longest it waits, though more keeps coming: others may write without end, and it's half of a command's minute
+const LONGEST: Duration = Duration::from_secs(30);
 
 /// How many homes [`App::run_spare`] tries
 const SPARES: u32 = 1000;
@@ -472,11 +474,12 @@ impl App {
     /// Whether this app has caught up with the others it's connected to (none, if it's connected to none): it has every
     /// event they had when this was called, as they say themselves (core/src/lib.rs, in_step), and its rules have read
     /// them. An event that only this app's own store has may still be unread, as it syncs while it reads that.
-    /// False, if that isn't so and nothing has come for [`PATIENCE`]; but it doesn't give up on a core that has yet to show
-    /// its key when there's no other: that may be the only one there is. One that syncs nothing with this app can't be
-    /// asked, and may be about to say what it has: there, [`QUIET`] is the best sign there is
+    /// False, if that isn't so and nothing has come for [`PATIENCE`], or after [`LONGEST`]; but it doesn't give up on a core that
+    /// has yet to show its key when there's no other: that may be the only one there is. One that has said what it syncs, and
+    /// shares nothing of that with this app, can't be asked: there, [`QUIET`] is the best sign there is
     pub async fn caught_up(&self) -> Result<Option<bool>, String> {
-        let (mut last, mut since) = (None, tokio::time::Instant::now());
+        let start = tokio::time::Instant::now();
+        let (mut last, mut since) = (None, start);
         let mut afresh = true;
         loop {
             let (core, step) = self.call_one("in-step", vec![Value::Bool(afresh)]).await?;
@@ -495,7 +498,7 @@ impl App {
             if matches!(field(&step, "whole"), Some(Value::Bool(true))) && (n("unasked") == 0 || since.elapsed() >= QUIET) {
                 return Ok(Some(true));
             }
-            if n("met") > 0 && since.elapsed() >= PATIENCE {
+            if n("met") > 0 && (since.elapsed() >= PATIENCE || start.elapsed() >= LONGEST) {
                 return Ok(Some(false));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;

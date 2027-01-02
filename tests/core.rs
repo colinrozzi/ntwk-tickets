@@ -719,6 +719,39 @@ async fn a_peer_that_is_busy_with_what_it_was_sent_is_waited_for() {
     assert!(start.elapsed() > Duration::from_secs(6), "it took {:?}", start.elapsed());
 }
 
+/// Others may go on writing, and faster than a question is answered: it has caught up with what there was. And beside one
+/// that doesn't answer, it doesn't wait for good because of that
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn others_that_go_on_writing_hold_up_nothing() {
+    let keys = tempfile::tempdir().unwrap();
+    let (_, store) = tickets(20);
+    let (a, b) = pair(keys.path(), &store, 0).await;
+    until("its store", &a.core, || async { Ok((a.core.tickets().await?.len() == 20).then_some(())) }).await;
+    let t = a.core.tickets().await.unwrap()[0].id.clone();
+    let p = a.core.start("busy", &[]).await.unwrap();
+    project(&a.core, &p, 1).await;
+    let busy = a.core.open(&p, "x", "").await.unwrap();
+    ticket(&a.core, &busy, 0).await;
+    let writing = async {
+        for n in 0.. {
+            a.core.comment(&busy, &n.to_string()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    };
+    let asking = async {
+        let slow = peers::Between { takes: Duration::from_millis(600), ..Default::default() };
+        b.core.add_peer(&peers::between(a.core.listen(), slow).await).await.unwrap();
+        assert!(caught_up(&b.core).await);
+        assert!(b.core.ticket(&t).await.unwrap().is_some());
+        let stops = peers::Between { holds: Some((400, Duration::MAX)), ..Default::default() };
+        b.core.add_peer(&peers::between(a.core.listen(), stops).await).await.unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(!caught_up(&b.core).await);
+        assert!((30..40).contains(&start.elapsed().as_secs()), "it took {:?}", start.elapsed());
+    };
+    tokio::select! { _ = writing => {}, _ = asking => {} }
+}
+
 /// One that has yet to read its store doesn't say that it has nothing: it's asked until it has
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_peer_that_reads_its_store_late_is_waited_for() {

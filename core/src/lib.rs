@@ -114,12 +114,14 @@ fn peers_drop(conn: String, why: String) -> Value;
 /// Whether setup has begun: before that there's no node to ask
 static STARTED: StateCell<()> = StateCell::new();
 
-/// By connection, once in_step was asked for
+/// By connection
 static ROUNDS: StateCell<BTreeMap<String, Round>> = StateCell::new();
 
 /// Where a connection is with being in step (see in_step)
 #[derive(Default)]
 struct Round {
+    /// the peer has let this side in, and so has said what it syncs
+    let_in: bool,
     /// what the peer was asked and may still answer, oldest first
     asked: VecDeque<Question>,
     /// one was answered, and nothing more was to come: this has all the peer had then
@@ -137,7 +139,7 @@ struct Round {
 struct Question {
     /// the start of a scope's id that it was asked for it under, which its answer names
     under: String,
-    /// since it was asked, nothing came that this side had to ask more for, and no event
+    /// since it was asked, this side sent nothing for what came, so it asked for nothing more
     quiet: bool,
 }
 
@@ -355,8 +357,11 @@ fn reached(project: String, id: String, key: String) -> Value {
 /// Whether this has all that the nodes it's connected to have. The protocol says nothing when two are in step, but
 /// a peer can be asked something it always answers: told that there's nothing under a start of a scope's own id,
 /// one that has that scope says so, as its genesis is there. It takes what it's sent in turn, so its answer comes after
-/// all it had to say to what was sent before. If nothing came meanwhile that this side asked more for, and no
-/// event, there's nothing more to come, of any scope. Else it's asked again: look until it's whole.
+/// all it had to say to what was sent before. If nothing came meanwhile that this side sent something for, there's nothing
+/// more to come, of any scope. Else it's asked again: look until it's whole. An event that came meanwhile is here, and
+/// asks for nothing: so others may go on writing.
+///
+/// It answers from what its own rules have read: one that's just up may have more in its store, and pushes that as it reads.
 ///
 /// Each question is under a start of another length, and the answer names it. So one that's late isn't taken for
 /// the next one's, before which there may have been more to come
@@ -367,7 +372,7 @@ fn in_step(afresh: bool) -> Value {
         let peers = items(Some(&all));
         let (mut met, mut unasked, mut came, mut whole) = (0, 0, 0, number(field(&heard, "unread")) == 0);
         let conns: Vec<String> = peers.iter().map(|p| text(field(p, "conn"))).collect();
-        ROUNDS.with_mut(|rs| rs.retain(|c, _| conns.contains(c)));
+        forget_gone(&conns);
         for (p, conn) in peers.iter().zip(&conns) {
             let Some(Value::Option { value: Some(key), .. }) = field(p, "key") else {
                 whole = false;
@@ -377,8 +382,10 @@ fn in_step(afresh: bool) -> Value {
             met += 1;
             let scopes: Vec<String> = items(field(p, "scopes")).iter().map(|sc| text(Some(sc))).collect();
             if scopes.is_empty() {
-                // a node of mine takes up whatever it's offered, so it will say so yet
-                if key == rules_me() && !rules_shared(key).is_empty() {
+                // one that hasn't let this side in will still say what it offers; and a node of mine takes up whatever
+                // it's offered, so it will say that
+                let let_in = ROUNDS.with(|rs| rs.get(conn).is_some_and(|r| r.let_in));
+                if !let_in || (key == rules_me() && !rules_shared(key).is_empty()) {
                     whole = false;
                 } else {
                     unasked += 1;
@@ -433,6 +440,11 @@ fn in_step(afresh: bool) -> Value {
     answer(r, ValueType::Record("step".to_string()))
 }
 
+/// Drop what's kept of connections other than these
+fn forget_gone(conns: &[String]) {
+    ROUNDS.with_mut(|rs| rs.retain(|c, _| conns.contains(c)));
+}
+
 /// Whether these bytes are another's question, as in_step asks it, and nothing else. Answering it asks for nothing,
 /// so two that ask each other at once needn't both start over, again and again
 fn is_question(data: &[u8]) -> bool {
@@ -474,6 +486,8 @@ fn add_peer(address: String) -> Value {
 fn tick() -> Value {
     if ready().is_ok() {
         peers_tick();
+        // one may be gone with no word of it
+        forget_gone(&items(Some(&peers_all())).iter().map(|p| text(field(p, "conn"))).collect::<Vec<_>>());
     }
     unit(Ok(()))
 }
@@ -561,16 +575,19 @@ fn on_connect(conn: String, outcome: Value) -> Value {
 #[export(name = "theater:simple/tcp-client.on-data")]
 fn on_data(conn: String, data: Vec<u8>) -> Value {
     let question = is_question(&data);
-    let before = rules_heard();
+    // a peer says how much it takes once it has let this side in, and with that what it syncs
+    let lets_in = ready().is_ok() && !ROUNDS.with(|rs| rs.get(&conn).is_some_and(|r| r.let_in)) && data.windows(6).any(|w| w == b"want +");
     let done = peers_received(conn.clone(), data);
-    let after = rules_heard();
-    let quiet = number(field(&before, "admitted")) == number(field(&after, "admitted")) && (question || number(field(&done, "sent")) == 0);
+    let quiet = question || number(field(&done, "sent")) == 0;
+    let heard = rules_heard();
     if ROUNDS.is_set() {
         ROUNDS.with_mut(|rs| {
-            let Some(r) = rs.get_mut(&conn) else { return };
-            r.came += 1;
+            let r = rs.entry(conn).or_default();
+            r.let_in |= lets_in;
+            // one that asks and doesn't answer isn't at anything for this side
+            r.came += !question as u64;
             r.asked.iter_mut().for_each(|q| q.quiet &= quiet);
-            for under in items(field(&after, "listed")).iter().map(|u| text(Some(u))) {
+            for under in items(field(&heard, "listed")).iter().map(|u| text(Some(u))) {
                 if let Some(n) = r.asked.iter().position(|q| q.under == under) {
                     r.whole |= r.asked[n].quiet;
                     // it answers in turn: what it was asked before, it won't

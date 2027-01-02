@@ -60,7 +60,7 @@ exits. A change prints the ticket or project as it is after it. Setting what's s
   so far, which may not be all it has: they print it, say so on stderr, and exit 3, also if what they're asked for isn't
   among that.
 - A command asks the other nodes whether it has all they have (see How it's put together), and waits while more comes. Once
-  nothing has come for 5 s and it still hasn't all, it goes on, and stderr says so: its answer may be
+  nothing has come for 5 s and it still hasn't all, or after 30 s, it goes on, and stderr says so: its answer may be
   old, what it writes follows only what had come, and a "no ticket" may only not have come yet. It exits as it
   would have otherwise: 3 is only for no other node, not for being behind.
 
@@ -364,8 +364,8 @@ told of a range of ids that differs from its own answers with the ids it has the
 that under the event's whole id there's nothing, and a peer that has the event says so.
 
 **Whether this has all that another node has** is asked the same way, under a start of a ntwk's own id: a peer that has the
-ntwk lists its genesis. It answers in turn, so after all it had to say before. If nothing came meanwhile that this side asked
-more for, and no event, there's no more to come; else it's asked again. Each question is under a start of another length,
+ntwk lists its genesis. It answers in turn, so after all it had to say before. If nothing came meanwhile that this side sent
+something for, there's no more to come; else it's asked again. Each question is under a start of another length,
 which the answer names, so a late one isn't taken for the next. And what the node took from a peer counts only once the rules have read it.
 
 ### The app
@@ -398,9 +398,10 @@ core's. Its grant of `runtime` is then children, and not built-in only, which wo
 - Two members who remove each other at the same moment are both out.
 - A removed member who writes on, with a node that doesn't refuse it, is heard if any member's node that
   hasn't yet learned of the removal takes it from them.
-- Asking a node that syncs nothing with this one yet: there, a command takes half a second with nothing new for having
-  caught up.
+- Asking a node that shares nothing with this one: once it has said what it syncs, a command takes half a second with nothing
+  new for having caught up.
 - Reading the whole store before syncing. A core syncs as soon as it's up, while it still reads its store, so it
   asks for much that it has, and sends much that the others have: with a store of thousands of events that's most of a
   command's time. With no other node up, a read answers from what it had read so far, and what only its own home has may be
-  missing beside others too (t-b55dbbcf3b9c).
+  missing beside others too. And a node that's just up answers from what it has read: a command that asks it then may say nothing of
+  being behind, and lack the rest (t-b55dbbcf3b9c).

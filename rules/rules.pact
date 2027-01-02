@@ -222,8 +222,6 @@ record heard {
     events: u64,
     // how many the node took from peers that these rules have yet to be told of
     unread: u64,
-    // how many it took in all
-    admitted: u64,
     // the starts of a scope's own id that it was listed under since this was last asked: a peer that was asked
     // for it under one has answered
     listed: list<string>,

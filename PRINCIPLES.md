@@ -139,17 +139,18 @@ starting and going on are one path, and nothing is lost when either side starts 
 
 ## A node asks whether it's behind, and doesn't guess
 
-A core asks each peer something that it always answers, and in turn. Its answer, with nothing more to come before it, says that
-this has all the peer had.
+A core asks each peer something that it always answers, and in turn. Its answer, if this side asked for nothing more before it came, says that
+this has all the peer had read.
 
 **Why:** quiet says nothing. A peer that's busy, or still reading its store, is quiet too, and so is this side while it reads its own. And
 what was waited for besides, that each ntwk turns out to be a project, never came for some, so every command warned.
 
 **So:** it doesn't matter what a ntwk is, or whether anyone has it. What this node took counts once the rules have read it. Waiting ends when
-nothing has come for a while, not when it has taken long. The protocol gets no new word for it. Quiet still decides for
-a peer that shares nothing with this node, as there's nothing to ask it about.
+nothing has come for a while, or after half a minute, as others may go on writing for good. The protocol gets no new word for it. Quiet still
+decides for a peer that shares nothing with this node, as there's nothing to ask it about. And a peer that has read only some of its store
+speaks for that: it's only sure once each node reads its store before it syncs.
 
 *Ticket t-b55dbbcf3b9c, by its plan and that plan's review. That each question differs, so a late answer isn't taken for the
 next one's, that a node of mine that has yet to take up what it's offered is waited for, and that a peer saying it has dealt with some of
-what it was sent counts as something coming (the plan had only events): decided in building, ticket t-fd6bbce01d7d. With four
+what it was sent counts as something coming (the plan had only events), and the half a minute: decided in building, ticket t-fd6bbce01d7d. With four
 commands at once, the keeper was busy with what they sent it for longer than they waited, and all four answered from before.*

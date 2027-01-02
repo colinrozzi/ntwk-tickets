@@ -385,8 +385,7 @@ struct State {
     asked: BTreeMap<String, bool>,
     /// events the node took from peers, and has yet to tell of
     unread: BTreeSet<String>,
-    /// how many it took, and the starts of a scope's own id it was listed under (see heard)
-    admitted: u64,
+    /// the starts of a scope's own id it was listed under (see heard)
     listed: Vec<String>,
     /// how many times these rules learned of events
     count: u64,
@@ -711,7 +710,7 @@ fn setup(node: String, watcher: String) -> Value {
                 false
             }
         };
-        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), produces, told: BTreeSet::new(), outputs: BTreeSet::new(), asked: BTreeMap::new(), unread: BTreeSet::new(), admitted: 0, listed: Vec::new(), count: 0 });
+        STATE.set(State { me: me.clone(), coordinator: None, projects: BTreeMap::new(), produces, told: BTreeSet::new(), outputs: BTreeSet::new(), asked: BTreeMap::new(), unread: BTreeSet::new(), listed: Vec::new(), count: 0 });
         // every event from the first, and the ones still to come
         let every = Value::Option { inner_type: ValueType::List(Box::new(ValueType::String)), value: None };
         let since = Value::Option { inner_type: ValueType::U64, value: Some(Box::new(Value::U64(0))) };
@@ -966,12 +965,12 @@ fn held(id: String) -> bool {
 /// asked. See rules.pact
 #[export(name = "ntwk:tickets/rules.heard")]
 fn heard() -> Value {
-    let (events, unread, admitted, listed) = if STATE.is_set() {
-        STATE.with_mut(|st| (st.projects.values().map(|p| p.ids.len() as u64).sum(), st.unread.len() as u64, st.admitted, core::mem::take(&mut st.listed)))
+    let (events, unread, listed) = if STATE.is_set() {
+        STATE.with_mut(|st| (st.projects.values().map(|p| p.ids.len() as u64).sum(), st.unread.len() as u64, core::mem::take(&mut st.listed)))
     } else {
-        (0, 0, 0, Vec::new())
+        (0, 0, Vec::new())
     };
-    rec("heard", vec![("events", Value::U64(events)), ("unread", Value::U64(unread)), ("admitted", Value::U64(admitted)), ("listed", strings(&listed))])
+    rec("heard", vec![("events", Value::U64(events)), ("unread", Value::U64(unread)), ("listed", strings(&listed))])
 }
 
 #[export(name = "ntwk:tickets/rules.begun")]
@@ -1230,7 +1229,6 @@ fn app_get(ids: Vec<String>) -> Value {
 fn app_admit(file: Vec<u8>) -> Result<String, String> {
     let id = bare(ID, &node_admit(file)?).to_string();
     STATE.with_mut(|st| {
-        st.admitted += 1;
         // the node will tell of it: also of one it had already, if these rules are still reading its store
         if !st.projects.values().any(|p| p.ids.contains(&id)) {
             st.unread.insert(id.clone());
